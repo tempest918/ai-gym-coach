@@ -3,6 +3,7 @@ import {
   containContentBox,
   videoPixelToContent,
 } from "./overlay-map.js";
+import { renderInlineMarkdown, renderMarkdown } from "./markdown.js";
 
 const MEDIAPIPE_VERSION = "1.5.0";
 const WASM_ROOT = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MEDIAPIPE_VERSION}/wasm`;
@@ -679,8 +680,10 @@ async function runCritique() {
 function renderReport(entry) {
   els.reportPanel.hidden = false;
   els.reportMeta.textContent = `${entry.provider || "model"} · ${entry.model || ""} · ${entry.framesUsed || 0} frames`;
-  els.reportBody.textContent = entry.report || "";
-  els.cueList.innerHTML = (entry.cues || []).map((c) => `<li>${escapeHtml(c)}</li>`).join("");
+  els.reportBody.innerHTML = renderMarkdown(entry.report || "");
+  els.cueList.innerHTML = (entry.cues || [])
+    .map((c) => `<li>${renderInlineMarkdown(c)}</li>`)
+    .join("");
 }
 
 function escapeHtml(s) {

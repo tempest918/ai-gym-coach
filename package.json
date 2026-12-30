@@ -11,5 +11,12 @@
     "dev": "vercel dev",
     "test": "node --test test/*.test.js",
     "start": "node scripts/local-server.js"
+  },
+  "dependencies": {
+    "dompurify": "^3.5.2",
+    "marked": "^18.4.5"
+  },
+  "devDependencies": {
+    "jsdom": "^31.3.0"
   }
 }

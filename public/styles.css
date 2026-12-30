@@ -142,9 +142,69 @@ select, input[type="text"] {
 table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
 th, td { text-align: left; padding: 0.45rem 0.35rem; border-bottom: 1px solid var(--line); }
 #velChart { width: 100%; background: #10151b; border-radius: 12px; }
-.report { white-space: pre-wrap; line-height: 1.45; }
+.report { line-height: 1.5; overflow-wrap: anywhere; }
+.report > :first-child { margin-top: 0; }
+.report > :last-child { margin-bottom: 0; }
+.report h1,
+.report h2,
+.report h3,
+.report h4 {
+  margin: 1rem 0 0.4rem;
+  line-height: 1.25;
+  font-weight: 700;
+}
+.report h1 { font-size: 1.25rem; }
+.report h2 { font-size: 1.15rem; }
+.report h3 { font-size: 1.05rem; color: var(--accent); }
+.report h4 { font-size: 0.98rem; color: var(--accent-2); }
+.report p { margin: 0.55rem 0; }
+.report ul,
+.report ol { margin: 0.45rem 0 0.7rem; padding-left: 1.2rem; }
+.report li { margin: 0.28rem 0; }
+.report strong { font-weight: 700; }
+.report em { font-style: italic; }
+.report code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.9em;
+  background: #10151b;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.05rem 0.3rem;
+}
+.report pre {
+  overflow-x: auto;
+  background: #10151b;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 0.65rem 0.75rem;
+}
+.report pre code { border: 0; padding: 0; background: transparent; }
+.report blockquote {
+  margin: 0.6rem 0;
+  padding: 0.15rem 0 0.15rem 0.75rem;
+  border-left: 3px solid var(--accent-2);
+  color: var(--muted);
+}
+.report a { color: var(--accent-2); }
+.report table { margin: 0.6rem 0; }
 .cues { padding-left: 1.1rem; }
-.cues li { margin: 0.3rem 0; }
+.cues li { margin: 0.35rem 0; }
+.cues code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.9em;
+  background: #10151b;
+  border-radius: 6px;
+  padding: 0.05rem 0.3rem;
+}
+
+@media (max-width: 840px) {
+  .report { font-size: 0.98rem; }
+  .report h1 { font-size: 1.15rem; }
+  .report h2 { font-size: 1.08rem; }
+  .report h3 { font-size: 1.02rem; }
+  .report ul,
+  .report ol { padding-left: 1.05rem; }
+}
 .history { display: grid; gap: 0.5rem; margin-top: 0.7rem; }
 .history button { text-align: left; }
 .calibrating { cursor: crosshair; }

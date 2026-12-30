@@ -52,7 +52,7 @@ Then open `http://localhost:3000`.
 4. Optional: pause and tap both edges of a 450 mm plate to calibrate pixels to meters.
 5. Review auto-detected reps, mean/peak concentric velocity, and ROM. Jump to the best or worst rep.
 6. Run **AI form critique**. The client extracts JPEG keyframes (≤768 px long edge, quality 0.7), prefers rep bottoms, mid-concentric, and lockouts, and refuses to send a body over Vercel's 4.5 MB request limit.
-7. Export an annotated WebM, copy the summary, or reopen a past report from history (IndexedDB, with a `localStorage` fallback).
+7. Export an annotated WebM, copy the summary, or reopen a past report from history (IndexedDB, with a `localStorage` fallback). The critique panel renders the model's Markdown after sanitizing it; **Copy summary** still copies the plain Markdown.
 
 Wrist tracking is the bar-path proxy for bench, deadlift, and pulldown. Squat reps and ROM use hip tracking.
 
@@ -62,7 +62,7 @@ Wrist tracking is the bar-path proxy for bench, deadlift, and pulldown. Squat re
 npm test
 ```
 
-The suite mocks `fetch` and covers validation failures, the 4.5 MB limit, lift-specific prompts, 429/503 retries, timeouts, and the `{ report, cues, model, provider, framesUsed }` response shape.
+The suite mocks `fetch` and covers validation failures, the 4.5 MB limit, lift-specific prompts, 429/503 retries, timeouts, the `{ report, cues, model, provider, framesUsed }` response shape, and sanitized Markdown rendering of reports.
 
 ## Vercel environment variables
 

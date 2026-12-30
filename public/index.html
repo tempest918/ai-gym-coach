@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b0d10" />
+    <title>AI Gym Coach</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">Raw USAPL / PLU</p>
+        <h1>AI Gym Coach</h1>
+      </div>
+      <p class="status-pill" id="modelStatus">Pose model loading…</p>
+    </header>
+
+    <main>
+      <section class="panel upload-panel">
+        <label class="dropzone" id="dropzone">
+          <input id="fileInput" type="file" accept="video/*" />
+          <strong>Upload a lift video</strong>
+          <span>Phone portrait clips work. MP4, MOV, or WebM.</span>
+        </label>
+        <div class="row wrap">
+          <label>
+            Lift
+            <select id="liftSelect">
+              <option value="squat">Squat</option>
+              <option value="bench">Bench</option>
+              <option value="deadlift">Deadlift</option>
+              <option value="lat_pulldown">Lat pulldown</option>
+              <option value="custom">Custom</option>
+            </select>
+          </label>
+          <label class="grow">
+            Notes
+            <input id="notesInput" type="text" maxlength="2000" placeholder="High bar, belt, RPE, camera angle…" />
+          </label>
+        </div>
+      </section>
+
+      <section class="stage-grid">
+        <div class="panel stage-panel">
+          <div class="stage" id="stage">
+            <video id="video" playsinline muted></video>
+            <canvas id="overlay"></canvas>
+            <div class="stage-empty" id="stageEmpty">Load a clip to start tracking.</div>
+          </div>
+          <div class="transport">
+            <button type="button" id="playBtn" disabled>Play</button>
+            <button type="button" id="stepBackBtn" disabled>−1f</button>
+            <button type="button" id="stepFwdBtn" disabled>+1f</button>
+            <div class="speed" role="group" aria-label="Playback speed">
+              <button type="button" data-speed="0.25">0.25x</button>
+              <button type="button" data-speed="0.5">0.5x</button>
+              <button type="button" data-speed="1" class="active">1x</button>
+            </div>
+            <span id="timeLabel">0.00s</span>
+          </div>
+          <label class="slider-label">
+            Clip start <span id="trimStartLabel">0.00s</span>
+            <input id="trimStart" type="range" min="0" max="1" step="0.01" value="0" disabled />
+          </label>
+          <label class="slider-label">
+            Clip end <span id="trimEndLabel">0.00s</span>
+            <input id="trimEnd" type="range" min="0" max="1" step="0.01" value="1" disabled />
+          </label>
+        </div>
+
+        <div class="panel controls-panel">
+          <h2>Tracking</h2>
+          <div class="toggle-row">
+            <label><input type="checkbox" id="trackWrist" checked /> Wrists / bar path</label>
+            <label><input type="checkbox" id="trackHip" checked /> Hips</label>
+            <label><input type="checkbox" id="showPose" checked /> Pose overlay</label>
+          </div>
+          <p class="hint">Calibrate with a 450 mm plate: pause, then tap both edges of the plate diameter.</p>
+          <div class="row wrap">
+            <button type="button" id="calibrateBtn" disabled>Calibrate 450 mm</button>
+            <button type="button" id="clearCalBtn" disabled>Clear scale</button>
+          </div>
+          <p id="calLabel" class="metric">Scale: uncalibrated (px units)</p>
+          <div class="metrics">
+            <div><span>Reps</span><strong id="repCount">0</strong></div>
+            <div><span>Mean v</span><strong id="meanVel">—</strong></div>
+            <div><span>Peak v</span><strong id="peakVel">—</strong></div>
+            <div><span>ROM</span><strong id="romVal">—</strong></div>
+          </div>
+          <div class="row wrap">
+            <button type="button" id="scanBtn" class="primary" disabled>Scan clip</button>
+            <button type="button" id="analyzeBtn" class="primary" disabled>AI form critique</button>
+          </div>
+          <p id="workStatus" class="hint"></p>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="section-head">
+          <h2>Reps</h2>
+          <div class="row">
+            <button type="button" id="bestRepBtn" disabled>Best rep</button>
+            <button type="button" id="worstRepBtn" disabled>Worst rep</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Bottom</th>
+                <th>Lockout</th>
+                <th>Mean v</th>
+                <th>Peak v</th>
+                <th>ROM</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="repTable">
+              <tr><td colspan="7">Scan a clip to detect reps.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="section-head">
+          <h2>Velocity</h2>
+          <span class="hint" id="velHint">Wrist vertical velocity</span>
+        </div>
+        <canvas id="velChart" height="140"></canvas>
+      </section>
+
+      <section class="panel" id="reportPanel" hidden>
+        <div class="section-head">
+          <h2>Form critique</h2>
+          <button type="button" id="copyBtn">Copy summary</button>
+        </div>
+        <p class="hint" id="reportMeta"></p>
+        <article id="reportBody" class="report"></article>
+        <ul id="cueList" class="cues"></ul>
+      </section>
+
+      <section class="panel">
+        <div class="section-head">
+          <h2>Export & history</h2>
+        </div>
+        <div class="row wrap">
+          <button type="button" id="exportBtn" disabled>Export annotated WebM</button>
+        </div>
+        <div id="historyList" class="history"></div>
+      </section>
+    </main>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

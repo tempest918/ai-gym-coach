@@ -1,3 +1,9 @@
+import {
+  clientPointToVideoPixel,
+  containContentBox,
+  videoPixelToContent,
+} from "./overlay-map.js";
+
 const MEDIAPIPE_VERSION = "1.5.0";
 const WASM_ROOT = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MEDIAPIPE_VERSION}/wasm`;
 const MODEL_URL =
@@ -122,14 +128,45 @@ function videoSize() {
   };
 }
 
-function resizeOverlay() {
+function videoContentBox() {
   const { w, h } = videoSize();
   const rect = els.video.getBoundingClientRect();
-  els.overlay.width = Math.max(1, Math.round(rect.width * devicePixelRatio));
-  els.overlay.height = Math.max(1, Math.round(rect.height * devicePixelRatio));
-  els.overlay.style.width = `${rect.width}px`;
-  els.overlay.style.height = `${rect.height}px`;
-  return { w, h, rect };
+  const stageRect = els.stage.getBoundingClientRect();
+  const content = containContentBox(rect.width, rect.height, w, h);
+  return {
+    videoWidth: w,
+    videoHeight: h,
+    left: rect.left + content.offsetX,
+    top: rect.top + content.offsetY,
+    width: content.width,
+    height: content.height,
+    stageLeft: stageRect.left,
+    stageTop: stageRect.top,
+  };
+}
+
+function resizeOverlay() {
+  const box = videoContentBox();
+  const dpr = window.devicePixelRatio || 1;
+  els.overlay.style.left = `${box.left - box.stageLeft}px`;
+  els.overlay.style.top = `${box.top - box.stageTop}px`;
+  els.overlay.style.width = `${box.width}px`;
+  els.overlay.style.height = `${box.height}px`;
+  els.overlay.width = Math.max(1, Math.round(box.width * dpr));
+  els.overlay.height = Math.max(1, Math.round(box.height * dpr));
+  return box;
+}
+
+function toOverlayPoint(point, box) {
+  const mapped = videoPixelToContent(
+    point.x,
+    point.y,
+    box.videoWidth,
+    box.videoHeight,
+    els.overlay.width,
+    els.overlay.height,
+  );
+  return mapped;
 }
 
 function sampleAt(time) {
@@ -205,23 +242,20 @@ function detectPose(time) {
 
 function drawScene(pose) {
   const ctx = els.overlay.getContext("2d");
-  const { rect } = resizeOverlay();
-  ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
-  ctx.clearRect(0, 0, rect.width, rect.height);
-  const { w, h } = videoSize();
-  const sx = rect.width / w;
-  const sy = rect.height / h;
+  const box = resizeOverlay();
+  const dpr = window.devicePixelRatio || 1;
+  // DrawingUtils maps normalized landmarks onto canvas.width/height (bitmap pixels).
+  // Keep the transform at identity so that mapping fills the displayed video content box.
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, els.overlay.width, els.overlay.height);
 
   if (els.showPose.checked && pose?.landmarks && state.poseLib) {
     const drawing = new state.poseLib.DrawingUtils(ctx);
-    ctx.save();
-    ctx.scale(sx, sy);
     drawing.drawConnectors(pose.landmarks, state.poseLib.PoseLandmarker.POSE_CONNECTIONS, {
       color: "#5ce1ff",
-      lineWidth: 3 / Math.max(sx, 0.001),
+      lineWidth: 3 * dpr,
     });
-    drawing.drawLandmarks(pose.landmarks, { color: "#d6ff4b", radius: 3 / Math.max(sx, 0.001) });
-    ctx.restore();
+    drawing.drawLandmarks(pose.landmarks, { color: "#d6ff4b", radius: 3 * dpr });
   }
 
   const lift = els.liftSelect.value;
@@ -233,15 +267,14 @@ function drawScene(pose) {
     ctx.lineJoin = "round";
     ctx.lineCap = "round";
     ctx.shadowColor = color;
-    ctx.shadowBlur = 16;
+    ctx.shadowBlur = 16 * dpr;
     ctx.strokeStyle = color;
-    ctx.lineWidth = 3;
+    ctx.lineWidth = 3 * dpr;
     ctx.beginPath();
     pts.forEach((p, i) => {
-      const x = p.x * sx;
-      const y = p.y * sy;
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
+      const mapped = toOverlayPoint(p, box);
+      if (i === 0) ctx.moveTo(mapped.x, mapped.y);
+      else ctx.lineTo(mapped.x, mapped.y);
     });
     ctx.stroke();
     ctx.restore();
@@ -252,25 +285,27 @@ function drawScene(pose) {
   const live = pose || sampleAt(els.video.currentTime);
   const mark = trackingPoint(live, lift);
   if (mark) {
+    const mapped = toOverlayPoint(mark, box);
     ctx.fillStyle = "#fff";
     ctx.beginPath();
-    ctx.arc(mark.x * sx, mark.y * sy, 5, 0, Math.PI * 2);
+    ctx.arc(mapped.x, mapped.y, 5 * dpr, 0, Math.PI * 2);
     ctx.fill();
   }
 
   if (state.calibration?.points) {
     ctx.strokeStyle = "#fff";
-    ctx.lineWidth = 2;
-    const [a, b] = state.calibration.points;
+    ctx.lineWidth = 2 * dpr;
+    const [a, b] = state.calibration.points.map((p) => toOverlayPoint(p, box));
     ctx.beginPath();
-    ctx.moveTo(a.x * sx, a.y * sy);
-    ctx.lineTo(b.x * sx, b.y * sy);
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
     ctx.stroke();
   }
   for (const p of state.calPoints) {
+    const mapped = toOverlayPoint(p, box);
     ctx.fillStyle = "#ff6b6b";
     ctx.beginPath();
-    ctx.arc(p.x * sx, p.y * sy, 6, 0, Math.PI * 2);
+    ctx.arc(mapped.x, mapped.y, 6 * dpr, 0, Math.PI * 2);
     ctx.fill();
   }
 }
@@ -873,11 +908,15 @@ function tick() {
 }
 
 function overlayPointFromEvent(ev) {
-  const rect = els.overlay.getBoundingClientRect();
+  const box = videoContentBox();
   const { w, h } = videoSize();
-  const x = ((ev.clientX - rect.left) / rect.width) * w;
-  const y = ((ev.clientY - rect.top) / rect.height) * h;
-  return { x, y };
+  return clientPointToVideoPixel(
+    ev.clientX,
+    ev.clientY,
+    { left: box.left, top: box.top, width: box.width, height: box.height },
+    w,
+    h,
+  );
 }
 
 function bindUi() {

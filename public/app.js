@@ -31,6 +31,15 @@ import {
   trackingQuality,
   wristMidpoint,
 } from "./pose-filter.js";
+import {
+  calibrationFromPlate,
+  createBarTracker,
+  detectPlates,
+  downscaleGray,
+  pickPlate,
+  toGrayscale,
+  trackBarFrame,
+} from "./bar-tracker.js";
 
 const MEDIAPIPE_VERSION = "1.5.0";
 const WASM_ROOT = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MEDIAPIPE_VERSION}/wasm`;
@@ -77,6 +86,9 @@ const els = {
   qualitySelect: document.getElementById("qualitySelect"),
   trackQuality: document.getElementById("trackQuality"),
   trackHint: document.getElementById("trackHint"),
+  trackBarBtn: document.getElementById("trackBarBtn"),
+  clearBarBtn: document.getElementById("clearBarBtn"),
+  barLabel: document.getElementById("barLabel"),
   calibrateBtn: document.getElementById("calibrateBtn"),
   clearCalBtn: document.getElementById("clearCalBtn"),
   calLabel: document.getElementById("calLabel"),
@@ -117,6 +129,10 @@ const state = {
   reps: [],
   calibration: null,
   calibrating: false,
+  barOverride: null,
+  barPick: false,
+  barSource: "wrist",
+  barCanvas: null,
   calPoints: [],
   lastPose: null,
   scanning: false,
@@ -308,12 +324,20 @@ function detectPose(time) {
   return sampleFromLandmarks(state.liveStabilizer.push(raw, time), time);
 }
 
+function armVisibility(landmarks) {
+  const ids = [11, 12, 13, 14, 15, 16];
+  const visible = ids.filter((id) => isVisible(landmarks[id])).length;
+  return visible / ids.length;
+}
+
 function drawPose(ctx, landmarks, dpr) {
   ctx.save();
   ctx.lineWidth = 3 * dpr;
   ctx.strokeStyle = "#5ce1ff";
   ctx.fillStyle = "#d6ff4b";
+  const hideArms = els.liftSelect.value === "bench" && armVisibility(landmarks) < 0.67;
   for (const [a, b] of POSE_CONNECTIONS) {
+    if (hideArms && (a >= 11 && a <= 22 || b >= 11 && b <= 22)) continue;
     const start = landmarks[a];
     const end = landmarks[b];
     if (!isVisible(start) || !isVisible(end)) continue;
@@ -322,7 +346,9 @@ function drawPose(ctx, landmarks, dpr) {
     ctx.lineTo(end.x * els.overlay.width, end.y * els.overlay.height);
     ctx.stroke();
   }
-  for (const landmark of landmarks) {
+  for (let i = 0; i < landmarks.length; i += 1) {
+    const landmark = landmarks[i];
+    if (hideArms && i >= 11 && i <= 22) continue;
     if (!isVisible(landmark)) continue;
     ctx.beginPath();
     ctx.arc(landmark.x * els.overlay.width, landmark.y * els.overlay.height, 3 * dpr, 0, Math.PI * 2);
@@ -371,8 +397,21 @@ function drawScene(pose) {
     ctx.stroke();
     ctx.restore();
   };
-  if (els.trackWrist.checked) drawPath("wrist", "#d6ff4b");
+  if (state.samples.some((sample) => sample.bar)) drawPath("bar", "#d6ff4b");
+  else if (els.trackWrist.checked) drawPath("wrist", "#d6ff4b");
   if (els.trackHip.checked) drawPath("hip", "#ff7ad9");
+  const barNow = sampleAt(els.video.currentTime)?.bar || state.barOverride;
+  if (barNow?.x != null) {
+    const mapped = toOverlayPoint(barNow, box);
+    ctx.strokeStyle = "#fff";
+    ctx.lineWidth = 2 * dpr;
+    ctx.beginPath();
+    ctx.moveTo(mapped.x - 8 * dpr, mapped.y);
+    ctx.lineTo(mapped.x + 8 * dpr, mapped.y);
+    ctx.moveTo(mapped.x, mapped.y - 8 * dpr);
+    ctx.lineTo(mapped.x, mapped.y + 8 * dpr);
+    ctx.stroke();
+  }
 
   const live = pose || sampleAt(els.video.currentTime);
   const mark = trackingPoint(live, lift);
@@ -421,6 +460,7 @@ function summarizeTelemetry() {
       ? { velocity: "m/s", rom: "m" }
       : { velocity: "px/s", rom: "px" },
     trim: { start: state.trimStart, end: state.trimEnd },
+    barSource: state.barSource,
     reps: summary.reps,
   };
 }
@@ -581,6 +621,50 @@ function waitUntilVisibleOrCancel() {
   });
 }
 
+function grabGrayFrame() {
+  const { w, h } = videoSize();
+  const canvas = state.barCanvas || document.createElement("canvas");
+  state.barCanvas = canvas;
+  const scale = Math.min(1, 180 / Math.max(w, h));
+  canvas.width = Math.max(8, Math.round(w * scale));
+  canvas.height = Math.max(8, Math.round(h * scale));
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  ctx.drawImage(els.video, 0, 0, canvas.width, canvas.height);
+  const rgba = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+  return {
+    gray: toGrayscale(rgba, canvas.width, canvas.height),
+    width: canvas.width,
+    height: canvas.height,
+    scale,
+  };
+}
+
+function wristsInFrame(landmarks, frame) {
+  if (!landmarks) return [];
+  return [15, 16]
+    .filter((id) => isVisible(landmarks[id]))
+    .map((id) => ({ x: landmarks[id].x * frame.width, y: landmarks[id].y * frame.height }));
+}
+
+function seedTracker(frame, point, time) {
+  return createBarTracker(
+    { x: point.x, y: point.y, radius: Math.max(4, Math.round(point.radius || 6)), t: time },
+    frame,
+  );
+}
+
+function updateBarLabel() {
+  if (state.barSource === "plate" && state.calibration?.auto) {
+    els.barLabel.textContent = state.calibration.approximate
+      ? "Bar: auto-detected plate (calibration approximate)"
+      : "Bar: auto-detected plate (calibrated)";
+  } else if (state.barSource === "plate") {
+    els.barLabel.textContent = state.barOverride ? "Bar: manual point" : "Bar: auto-detected plate";
+  } else {
+    els.barLabel.textContent = "Bar: wrists (no plate found)";
+  }
+}
+
 async function scanClip() {
   if (!state.landmarker) {
     setStatus("Pose model is still loading.");
@@ -596,6 +680,9 @@ async function scanClip() {
   const times = [];
   for (let t = start; t <= end + 1e-4; t += step) times.push(Math.min(t, end));
   state.scan = createScanCursor(times);
+  state.scan.barTracker = null;
+  state.scan.barFrames = [];
+  state.scan.plate = null;
   resetTracking();
   await beginWork();
   try {
@@ -625,9 +712,44 @@ async function scanClip() {
       }
       const raw = detectRawPose();
       const time = els.video.currentTime;
+      const gray = grabGrayFrame();
+      state.scan.scale = gray.scale;
+      let bar = null;
+      if (!state.scan.barTracker) {
+        let seed = null;
+        if (state.barOverride) {
+          seed = {
+            x: state.barOverride.x * gray.scale,
+            y: state.barOverride.y * gray.scale,
+            radius: 6,
+          };
+        } else {
+          const plate = pickPlate(detectPlates(gray.gray, gray.width, gray.height), wristsInFrame(raw, gray));
+          if (plate) {
+            seed = plate;
+            state.scan.plate = plate;
+          }
+        }
+        if (seed) state.scan.barTracker = seedTracker(gray, seed, time);
+      }
+      if (state.scan.barTracker) {
+        const tracked = trackBarFrame(state.scan.barTracker, gray, time);
+        if (!tracked && !state.barOverride) {
+          const plate = pickPlate(detectPlates(gray.gray, gray.width, gray.height), wristsInFrame(raw, gray));
+          if (plate) {
+            state.scan.plate = plate;
+            state.scan.barTracker = seedTracker(gray, plate, time);
+            bar = { x: plate.x / gray.scale, y: plate.y / gray.scale };
+          }
+        } else if (tracked) {
+          bar = { x: tracked.x / gray.scale, y: tracked.y / gray.scale };
+        }
+      }
+      if (bar) state.scan.barFrames.push({ t: time, bar });
       const frame = raw ? { t: time, landmarks: raw } : null;
       if (frame) {
         const preview = sampleFromLandmarks(state.liveStabilizer.push(raw, time), time);
+        preview.bar = bar;
         state.lastPose = preview;
         drawScene(preview);
       }
@@ -639,6 +761,32 @@ async function scanClip() {
     }
     const rawFrames = state.scan.frames.filter(Boolean);
     const samples = stabilizeScan(rawFrames).map((frame) => sampleFromLandmarks(frame.landmarks, frame.t));
+    for (const sample of samples) {
+      const hit = state.scan.barFrames.find((item) => Math.abs(item.t - sample.t) < 0.04);
+      if (hit) sample.bar = hit.bar;
+    }
+    if (!samples.length && state.scan.barFrames.length) {
+      for (const hit of state.scan.barFrames) samples.push({ t: hit.t, bar: hit.bar, landmarks: null, wrist: null, hip: null });
+    }
+    state.barSource = samples.some((sample) => sample.bar) ? "plate" : "wrist";
+    if (state.barSource === "plate" && state.scan.plate && !state.calibration?.manual) {
+      const auto = calibrationFromPlate({
+        ...state.scan.plate,
+        diameter: state.scan.plate.diameter / (state.scan.scale || 1),
+      });
+      if (auto.calibrated) {
+        state.calibration = {
+          metersPerPixel: auto.metersPerPixel,
+          auto: true,
+          approximate: false,
+          points: null,
+        };
+        els.calLabel.textContent = `Scale: auto from plate, ${(auto.metersPerPixel).toExponential(3)} m/px`;
+      } else {
+        els.calLabel.textContent = "Scale: plate seen at an angle, calibration approximate or unavailable";
+      }
+    }
+    updateBarLabel();
     state.samples = samples;
     state.reps = detectReps(samples, els.liftSelect.value, { metersPerPixel: metersPerPixel() });
     renderMetrics();
@@ -666,7 +814,9 @@ function renderTrackingQuality(frames = state.samples) {
   els.trackQuality.textContent = frames.length
     ? `Tracking quality: ${Math.round(quality * 100)}% of frames`
     : "Tracking quality: scan a clip";
-  const hint = trackingHint(els.liftSelect.value, quality);
+  const hint = els.liftSelect.value === "bench" && !state.barOverride
+    ? "Bench arms are often hidden from the foot end. The scan tracks the plate automatically."
+    : trackingHint(els.liftSelect.value, quality);
   els.trackHint.hidden = !hint;
   els.trackHint.textContent = hint;
 }
@@ -833,6 +983,7 @@ function summaryText(entry = state.lastReport) {
     `Mean concentric: ${formatVel(tel.meanConcentricVelocity)}`,
     `Peak concentric: ${formatVel(tel.peakConcentricVelocity)}`,
     `ROM: ${formatRom(tel.rom)}`,
+    `Bar path: ${tel.barSource === "plate" ? "plate tracking" : "wrist tracking"}`,
     "",
     entry.report || "",
     "",
@@ -990,7 +1141,8 @@ async function exportWebmFrames() {
       ctx.stroke();
       ctx.shadowBlur = 0;
     };
-    if (els.trackWrist.checked) stroke("wrist", "#d6ff4b");
+    if (state.samples.some((sample) => sample.bar)) stroke("bar", "#d6ff4b");
+    else if (els.trackWrist.checked) stroke("wrist", "#d6ff4b");
     if (els.trackHip.checked) stroke("hip", "#ff7ad9");
   }
   recorder.stop();
@@ -1010,6 +1162,8 @@ function enableControls(on) {
     els.stepFwdBtn,
     els.trimStart,
     els.trimEnd,
+    els.trackBarBtn,
+    els.clearBarBtn,
     els.calibrateBtn,
     els.clearCalBtn,
     els.scanBtn,
@@ -1033,7 +1187,10 @@ async function onFile(file) {
   state.trimEnd = state.duration;
   state.samples = [];
   state.reps = [];
+  state.barOverride = null;
+  state.barSource = "wrist";
   state.lastPose = null;
+  updateBarLabel();
   resetTracking();
   renderTrackingQuality([]);
   els.trimStart.max = String(state.duration);
@@ -1148,6 +1305,19 @@ function bindUi() {
   });
   els.analyzeBtn.addEventListener("click", () => runCritique());
   els.exportBtn.addEventListener("click", () => exportWebm());
+  els.trackBarBtn.addEventListener("click", () => {
+    state.barPick = true;
+    state.calibrating = false;
+    els.stage.classList.add("calibrating");
+    setStatus("Pause, then tap the plate center or bar end.");
+  });
+  els.clearBarBtn.addEventListener("click", () => {
+    state.barOverride = null;
+    state.barPick = false;
+    els.stage.classList.remove("calibrating");
+    updateBarLabel();
+    setStatus("Manual bar point cleared. The next scan will auto-detect the plate.");
+  });
   els.calibrateBtn.addEventListener("click", () => {
     state.calibrating = true;
     state.calPoints = [];
@@ -1161,6 +1331,17 @@ function bindUi() {
     renderMetrics();
   });
   els.overlay.addEventListener("click", (ev) => {
+    if (state.barPick) {
+      const point = overlayPointFromEvent(ev);
+      state.barOverride = { ...point, t: els.video.currentTime };
+      state.barPick = false;
+      state.barSource = "plate";
+      els.stage.classList.remove("calibrating");
+      updateBarLabel();
+      drawScene(state.lastPose);
+      setStatus("Bar point set. Scan the clip to track it.");
+      return;
+    }
     if (!state.calibrating) return;
     state.calPoints.push(overlayPointFromEvent(ev));
     if (state.calPoints.length === 2) {
@@ -1172,6 +1353,7 @@ function bindUi() {
       }
       state.calibration = {
         metersPerPixel: PLATE_M / px,
+        manual: true,
         points: [...state.calPoints],
       };
       state.calibrating = false;

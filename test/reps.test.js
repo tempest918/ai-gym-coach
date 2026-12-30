@@ -87,6 +87,51 @@ describe("detectReps hysteresis", () => {
     ]);
     assert.equal(detectReps(samples, "deadlift").length, 2);
   });
+});
+
+function benchSeries(segments) {
+  const out = [];
+  let t = 0;
+  let x = 180;
+  for (const segment of segments) {
+    const steps = Math.max(1, Math.round(segment.seconds * FPS));
+    for (let i = 0; i < steps; i += 1) {
+      const u = steps === 1 ? 1 : i / (steps - 1);
+      const y = segment.from + (segment.to - segment.from) * u;
+      if (segment.dx) x += segment.dx / steps;
+      out.push({ t, bar: { x, y }, wrist: { x, y }, hip: { x, y: y + 30 } });
+      t += 1 / FPS;
+    }
+  }
+  return out;
+}
+
+describe("bench rack phases", () => {
+  it("counts a bench single with unrack drift and rerack as 1", () => {
+    const samples = benchSeries([
+      { seconds: 0.35, from: TOP, to: TOP },
+      { seconds: 0.7, from: TOP, to: TOP, dx: 70 },
+      { seconds: 0.3, from: TOP, to: TOP },
+      { seconds: 0.8, from: TOP, to: BOTTOM },
+      { seconds: 0.2, from: BOTTOM, to: BOTTOM },
+      { seconds: 0.7, from: BOTTOM, to: TOP },
+      { seconds: 0.35, from: TOP, to: TOP },
+      { seconds: 0.7, from: TOP, to: TOP, dx: -70 },
+      { seconds: 0.3, from: TOP, to: TOP },
+    ]);
+    assert.equal(detectReps(samples, "bench").length, 1);
+  });
+
+  it("counts a 3-rep bench as 3", () => {
+    const segments = [{ seconds: 0.35, from: TOP, to: TOP }];
+    for (let rep = 0; rep < 3; rep += 1) {
+      segments.push({ seconds: 0.75, from: TOP, to: BOTTOM });
+      segments.push({ seconds: 0.18, from: BOTTOM, to: BOTTOM });
+      segments.push({ seconds: 0.7, from: BOTTOM, to: TOP });
+      segments.push({ seconds: 0.28, from: TOP, to: TOP });
+    }
+    assert.equal(detectReps(benchSeries(segments), "bench").length, 3);
+  });
 
   it("counts a grinding deadlift single followed by a fast unloaded stand-up as 1", () => {
     const samples = series([

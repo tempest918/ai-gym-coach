@@ -54,7 +54,7 @@ Then open `http://localhost:3000`.
 6. Run **AI form critique**. The client extracts JPEG keyframes (≤768 px long edge, quality 0.7), prefers rep bottoms, mid-concentric, and lockouts, and refuses to send a body over Vercel's 4.5 MB request limit.
 7. Export an annotated WebM, copy the summary, or reopen a past report from history (IndexedDB, with a `localStorage` fallback). The critique panel renders the model's Markdown after sanitizing it; **Copy summary** still copies the plain Markdown.
 
-Wrist tracking is the bar-path proxy for bench and deadlift. Deadlift reps also check that the hips rise with the wrists. Squat reps and ROM use hip tracking. The overlay drops low-visibility joints, and a weak tracking score asks for a side-on camera at about hip height.
+Each scan auto-detects the nearest plate and tracks its center as the bar path. Wrist tracking is the fallback when no plate is found. Deadlift reps also check that the hips rise with the wrists. Squat reps and ROM use hip tracking. The overlay drops low-visibility joints, and a weak tracking score asks for a side-on camera at about hip height.
 
 ## Tests
 

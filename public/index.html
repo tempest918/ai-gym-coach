@@ -85,8 +85,11 @@
           </label>
           <p id="trackQuality" class="metric">Tracking quality: scan a clip</p>
           <p id="trackHint" class="hint" hidden></p>
-          <p class="hint">Calibrate with a 450 mm plate: pause, then tap both edges of the plate diameter.</p>
+          <p class="hint">Each scan auto-detects the plate and tracks the bar. Use Adjust bar point if it locks onto the wrong spot.</p>
+          <p id="barLabel" class="metric">Bar: wrists (no plate found)</p>
           <div class="row wrap">
+            <button type="button" id="trackBarBtn" disabled>Adjust bar point</button>
+            <button type="button" id="clearBarBtn" disabled>Clear bar point</button>
             <button type="button" id="calibrateBtn" disabled>Calibrate 450 mm</button>
             <button type="button" id="clearCalBtn" disabled>Clear scale</button>
           </div>

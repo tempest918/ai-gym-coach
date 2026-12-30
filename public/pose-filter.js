@@ -308,6 +308,6 @@ export function trackingQuality(frames) {
 
 export function trackingHint(lift, quality) {
   if (quality >= 0.6) return "";
-  if (lift === "bench") return "Tracking is weak. Film bench from the side with the bar path visible.";
+  if (lift === "bench") return "Arm tracking is weak on this bench angle. The scan will track the plate automatically; film from the side if the plate is hidden.";
   return "Tracking is weak. Film side-on at roughly hip height with the whole body in frame.";
 }

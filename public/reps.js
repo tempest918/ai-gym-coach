@@ -14,6 +14,7 @@ const HIP_RISE_FRACTION = 0.35;
 export function trackingPoint(sample, lift) {
   if (!sample) return null;
   if (sample.p) return visiblePoint(sample.p);
+  if (sample.bar && sample.bar.x != null && sample.bar.y != null) return sample.bar;
   if (lift === "squat") return visiblePoint(sample.hip) || visiblePoint(sample.wrist);
   return visiblePoint(sample.wrist) || visiblePoint(sample.hip);
 }
@@ -83,6 +84,52 @@ function concentricMetrics(points, velocities, scale) {
 
 function liftStartsAtBottom(lift) {
   return lift === "deadlift";
+}
+
+function horizontalTravel(pts, start, end) {
+  let minX = pts[start].p.x ?? 0;
+  let maxX = minX;
+  for (let i = start; i <= end; i += 1) {
+    const x = pts[i].p.x ?? minX;
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+  }
+  return maxX - minX;
+}
+
+function rackWindow(pts, ys, lift, heightAt, range) {
+  if (lift !== "bench" && lift !== "squat") return null;
+  const holds = [];
+  let start = null;
+  let minY = 0;
+  let maxY = 0;
+  const closeHold = (end) => {
+    if (start == null) return;
+    const stable = maxY - minY <= Math.max(10, range * 0.12);
+    if (stable && pts[end].t - pts[start].t >= 0.22) holds.push({ start, end });
+    start = null;
+  };
+  for (let i = 0; i < pts.length; i += 1) {
+    const high = heightAt(ys[i]) >= HIGH_HEIGHT;
+    if (high) {
+      if (start == null) {
+        start = i;
+        minY = ys[i];
+        maxY = ys[i];
+      } else {
+        minY = Math.min(minY, ys[i]);
+        maxY = Math.max(maxY, ys[i]);
+      }
+    } else {
+      closeHold(i - 1);
+    }
+  }
+  closeHold(pts.length - 1);
+  if (holds.length < 2) return null;
+  const startIndex = holds[0].start;
+  const endIndex = holds[holds.length - 1].end;
+  if (endIndex - startIndex < 8) return null;
+  return { start: startIndex, end: endIndex };
 }
 
 function stableSpan(ys, start, end, range) {
@@ -172,7 +219,7 @@ export function summarizeReps(reps, options = {}) {
 
 export function detectReps(samples, lift, options = {}) {
   const scale = options.metersPerPixel || null;
-  const pts = (samples || [])
+  let pts = (samples || [])
     .map((sample) => {
       const p = trackingPoint(sample, lift);
       return p ? { t: sample.t, y: p.y, p, sample } : null;
@@ -180,19 +227,34 @@ export function detectReps(samples, lift, options = {}) {
     .filter(Boolean);
   if (pts.length < 8) return [];
 
-  const rawYs = pts.map((point) => point.y);
-  const ys = smoothByTime(
+  let rawYs = pts.map((point) => point.y);
+  let ys = smoothByTime(
     pts.map((point) => ({ t: point.t, y: point.y })),
     options.smoothWindowS || SMOOTH_WINDOW_S,
   );
-  const vel = velocitySeries(pts, ys);
-  const sorted = [...ys].sort((a, b) => a - b);
-  const topY = percentile(sorted, 0.05);
-  const bottomY = percentile(sorted, 0.95);
-  const range = bottomY - topY;
+  let sorted = [...ys].sort((a, b) => a - b);
+  let topY = percentile(sorted, 0.05);
+  let bottomY = percentile(sorted, 0.95);
+  let range = bottomY - topY;
   if (!(range >= MIN_RANGE_PX)) return [];
 
-  const heightAt = (y) => (bottomY - y) / range;
+  let heightAt = (y) => (bottomY - y) / range;
+  const span = rackWindow(pts, ys, lift, heightAt, range);
+  if (span) {
+    pts = pts.slice(span.start, span.end + 1);
+    rawYs = pts.map((point) => point.y);
+    ys = smoothByTime(
+      pts.map((point) => ({ t: point.t, y: point.y })),
+      options.smoothWindowS || SMOOTH_WINDOW_S,
+    );
+    sorted = [...ys].sort((a, b) => a - b);
+    topY = percentile(sorted, 0.05);
+    bottomY = percentile(sorted, 0.95);
+    range = bottomY - topY;
+    heightAt = (y) => (bottomY - y) / range;
+  }
+  if (pts.length < 8 || !(range >= MIN_RANGE_PX)) return [];
+  const vel = velocitySeries(pts, ys);
   const candidates = [];
   let armed = liftStartsAtBottom(lift) ? heightAt(ys[0]) <= LOW_HEIGHT : false;
   let bottom = null;
@@ -219,6 +281,8 @@ export function detectReps(samples, lift, options = {}) {
     }
 
     const romPx = bottom.y - ys[lockI];
+    const horizontal = horizontalTravel(pts, bottom.i, lockI);
+    const verticalOk = lift !== "bench" && lift !== "squat" ? true : romPx >= horizontal;
     const duration = pts[lockI].t - bottom.t;
     const gapOk = bottom.t - lastLockoutT >= MIN_GAP_S;
     const hold = lockoutHoldEnd(pts, ys, lockI, range, heightAt);
@@ -230,6 +294,7 @@ export function detectReps(samples, lift, options = {}) {
       gapOk &&
       dwellOk &&
       hipsOk &&
+      verticalOk &&
       (lift !== "deadlift" || hold.held)
     ) {
       const concentric = [];

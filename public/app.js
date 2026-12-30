@@ -6,11 +6,39 @@ import {
 import { renderInlineMarkdown, renderMarkdown } from "./markdown.js";
 import { detectReps, summarizeReps, trackingPoint, velocitySeries, smoothByTime } from "./reps.js";
 import { friendlyPoseError, nextPoseTimestamp } from "./pose-time.js";
+import {
+  acquireWakeLock,
+  cancelScan,
+  completeScanFrame,
+  createScanCursor,
+  pauseScan,
+  releaseWakeLock,
+  resumeScan,
+  scanAction,
+  scanProgress,
+  waitWithWatchdog,
+  wakeLockSupported,
+} from "./scan-session.js";
+import {
+  POSE_CONNECTIONS,
+  createLiveStabilizer,
+  hipMidpoint,
+  isVisible,
+  pickPrimaryPose,
+  stabilizeScan,
+  toPixelPoint,
+  trackingHint,
+  trackingQuality,
+  wristMidpoint,
+} from "./pose-filter.js";
 
 const MEDIAPIPE_VERSION = "1.5.0";
 const WASM_ROOT = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MEDIAPIPE_VERSION}/wasm`;
-const MODEL_URL =
-  "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task";
+const MODEL_URLS = {
+  fast: "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
+  full: "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task",
+  accurate: "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_heavy/float16/1/pose_landmarker_heavy.task",
+};
 
 const PLATE_M = 0.45;
 const MAX_REQUEST_BYTES = Math.floor(4.5 * 1024 * 1024);
@@ -46,10 +74,15 @@ const els = {
   trackWrist: document.getElementById("trackWrist"),
   trackHip: document.getElementById("trackHip"),
   showPose: document.getElementById("showPose"),
+  qualitySelect: document.getElementById("qualitySelect"),
+  trackQuality: document.getElementById("trackQuality"),
+  trackHint: document.getElementById("trackHint"),
   calibrateBtn: document.getElementById("calibrateBtn"),
   clearCalBtn: document.getElementById("clearCalBtn"),
   calLabel: document.getElementById("calLabel"),
   scanBtn: document.getElementById("scanBtn"),
+  cancelScanBtn: document.getElementById("cancelScanBtn"),
+  wakeHint: document.getElementById("wakeHint"),
   analyzeBtn: document.getElementById("analyzeBtn"),
   workStatus: document.getElementById("workStatus"),
   modelStatus: document.getElementById("modelStatus"),
@@ -87,7 +120,13 @@ const state = {
   calPoints: [],
   lastPose: null,
   scanning: false,
+  scan: null,
+  workCount: 0,
+  wakeLock: null,
+  scanResume: null,
   poseTs: -1,
+  poseCenter: null,
+  liveStabilizer: createLiveStabilizer(),
   lastReport: null,
   reportFromScan: false,
   raf: 0,
@@ -194,16 +233,26 @@ function sampleAt(time) {
   return best;
 }
 
+function modelUrl() {
+  return MODEL_URLS[els.qualitySelect?.value] || MODEL_URLS.full;
+}
+
 async function loadPose() {
+  els.modelStatus.textContent = "Pose model loading…";
   try {
-    const vision = await import(
+    const vision = state.poseLib || await import(
       `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MEDIAPIPE_VERSION}/vision_bundle.mjs`
     );
-    const fileset = await vision.FilesetResolver.forVisionTasks(WASM_ROOT);
+    const fileset = state.fileset || await vision.FilesetResolver.forVisionTasks(WASM_ROOT);
+    state.fileset = fileset;
+    if (state.landmarker?.close) state.landmarker.close();
     const options = {
-      baseOptions: { modelAssetPath: MODEL_URL, delegate: "GPU" },
+      baseOptions: { modelAssetPath: modelUrl(), delegate: "GPU" },
       runningMode: "VIDEO",
-      numPoses: 1,
+      numPoses: 3,
+      minPoseDetectionConfidence: 0.6,
+      minPosePresenceConfidence: 0.6,
+      minTrackingConfidence: 0.6,
     };
     try {
       state.landmarker = await vision.PoseLandmarker.createFromOptions(fileset, options);
@@ -212,7 +261,10 @@ async function loadPose() {
       state.landmarker = await vision.PoseLandmarker.createFromOptions(fileset, options);
     }
     state.poseLib = vision;
-    els.modelStatus.textContent = "MediaPipe Pose ready";
+    state.poseTs = -1;
+    resetTracking();
+    const label = els.qualitySelect.value === "fast" ? "Lite" : els.qualitySelect.value === "accurate" ? "Heavy" : "Full";
+    els.modelStatus.textContent = `MediaPipe Pose ${label} ready`;
   } catch (err) {
     console.error(err);
     els.modelStatus.textContent = "MediaPipe failed to load";
@@ -220,33 +272,63 @@ async function loadPose() {
   }
 }
 
-function poseFromResult(result, t) {
-  const lm = result?.landmarks?.[0];
-  if (!lm) return null;
+function resetTracking() {
+  state.poseCenter = null;
+  state.liveStabilizer.reset();
+}
+
+function sampleFromLandmarks(landmarks, t) {
+  if (!landmarks) return null;
   const { w, h } = videoSize();
-  const px = (p) => ({ x: p.x * w, y: p.y * h, v: p.visibility ?? 1 });
-  const leftW = px(lm[LANDMARK.lWrist]);
-  const rightW = px(lm[LANDMARK.rWrist]);
-  const leftH = px(lm[LANDMARK.lHip]);
-  const rightH = px(lm[LANDMARK.rHip]);
   return {
     t,
-    landmarks: lm,
-    wrist: mid(leftW, rightW),
-    hip: mid(leftH, rightH),
+    landmarks,
+    wrist: toPixelPoint(wristMidpoint(landmarks), w, h),
+    hip: toPixelPoint(hipMidpoint(landmarks), w, h),
   };
 }
 
-function detectPose(time) {
+function detectRawPose() {
   if (!state.landmarker || els.video.readyState < 2) return null;
   state.poseTs = nextPoseTimestamp(state.poseTs, performance.now());
   try {
     const result = state.landmarker.detectForVideo(els.video, state.poseTs);
-    return poseFromResult(result, time);
+    const picked = pickPrimaryPose(result?.landmarks, state.poseCenter);
+    if (picked) state.poseCenter = picked.center;
+    return picked?.landmarks || null;
   } catch (err) {
     console.error(err);
     throw new Error(friendlyPoseError(err));
   }
+}
+
+function detectPose(time) {
+  const raw = detectRawPose();
+  if (!raw) return null;
+  return sampleFromLandmarks(state.liveStabilizer.push(raw, time), time);
+}
+
+function drawPose(ctx, landmarks, dpr) {
+  ctx.save();
+  ctx.lineWidth = 3 * dpr;
+  ctx.strokeStyle = "#5ce1ff";
+  ctx.fillStyle = "#d6ff4b";
+  for (const [a, b] of POSE_CONNECTIONS) {
+    const start = landmarks[a];
+    const end = landmarks[b];
+    if (!isVisible(start) || !isVisible(end)) continue;
+    ctx.beginPath();
+    ctx.moveTo(start.x * els.overlay.width, start.y * els.overlay.height);
+    ctx.lineTo(end.x * els.overlay.width, end.y * els.overlay.height);
+    ctx.stroke();
+  }
+  for (const landmark of landmarks) {
+    if (!isVisible(landmark)) continue;
+    ctx.beginPath();
+    ctx.arc(landmark.x * els.overlay.width, landmark.y * els.overlay.height, 3 * dpr, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
 }
 
 function drawScene(pose) {
@@ -258,20 +340,15 @@ function drawScene(pose) {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, els.overlay.width, els.overlay.height);
 
-  if (els.showPose.checked && pose?.landmarks && state.poseLib) {
-    const drawing = new state.poseLib.DrawingUtils(ctx);
-    drawing.drawConnectors(pose.landmarks, state.poseLib.PoseLandmarker.POSE_CONNECTIONS, {
-      color: "#5ce1ff",
-      lineWidth: 3 * dpr,
-    });
-    drawing.drawLandmarks(pose.landmarks, { color: "#d6ff4b", radius: 3 * dpr });
+  if (els.showPose.checked && pose?.landmarks) {
+    drawPose(ctx, pose.landmarks, dpr);
   }
 
   const lift = els.liftSelect.value;
   const path = state.samples.filter((s) => s.t >= state.trimStart && s.t <= els.video.currentTime + 0.001);
   const drawPath = (key, color) => {
-    const pts = path.map((s) => s[key]).filter(Boolean);
-    if (pts.length < 2) return;
+    const pts = path.map((s) => s[key]);
+    if (pts.filter(Boolean).length < 2) return;
     ctx.save();
     ctx.lineJoin = "round";
     ctx.lineCap = "round";
@@ -280,10 +357,16 @@ function drawScene(pose) {
     ctx.strokeStyle = color;
     ctx.lineWidth = 3 * dpr;
     ctx.beginPath();
-    pts.forEach((p, i) => {
+    let drawing = false;
+    pts.forEach((p) => {
+      if (!p) {
+        drawing = false;
+        return;
+      }
       const mapped = toOverlayPoint(p, box);
-      if (i === 0) ctx.moveTo(mapped.x, mapped.y);
+      if (!drawing) ctx.moveTo(mapped.x, mapped.y);
       else ctx.lineTo(mapped.x, mapped.y);
+      drawing = true;
     });
     ctx.stroke();
     ctx.restore();
@@ -412,18 +495,89 @@ function drawVelocityChart() {
 
 function seekTo(time) {
   const t = clamp(time, state.trimStart, state.trimEnd || state.duration);
+  resetTracking();
   els.video.currentTime = t;
 }
 
-async function waitForSeek(time) {
-  if (Math.abs(els.video.currentTime - time) < 0.001) return;
-  await new Promise((resolve) => {
-    const onSeeked = () => {
+function waitForVideoFrame() {
+  if (els.video.paused || typeof els.video.requestVideoFrameCallback !== "function") {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    els.video.requestVideoFrameCallback(() => resolve());
+  });
+}
+
+function seekOnce(time) {
+  return new Promise((resolve, reject) => {
+    const finish = (err) => {
       els.video.removeEventListener("seeked", onSeeked);
-      resolve();
+      document.removeEventListener("visibilitychange", onVisibility);
+      if (err) reject(err);
+      else resolve();
+    };
+    const onSeeked = () => {
+      waitForVideoFrame().then(() => finish(), finish);
+    };
+    const onVisibility = () => {
+      if (!document.hidden) return;
+      const err = new Error("paused");
+      err.code = "hidden";
+      finish(err);
     };
     els.video.addEventListener("seeked", onSeeked);
+    document.addEventListener("visibilitychange", onVisibility);
+    if (Math.abs(els.video.currentTime - time) < 0.001 && els.video.readyState >= 2) {
+      onSeeked();
+      return;
+    }
     els.video.currentTime = time;
+  });
+}
+
+async function waitForSeek(time) {
+  await waitWithWatchdog(() => seekOnce(time), {
+    timeoutMs: 2500,
+    retries: 2,
+    isHidden: () => document.hidden,
+  });
+}
+
+async function acquireWorkLock() {
+  if (state.wakeLock) return;
+  state.wakeLock = await acquireWakeLock();
+  if (!wakeLockSupported()) els.wakeHint.hidden = false;
+}
+
+async function releaseWorkLock() {
+  const lock = state.wakeLock;
+  state.wakeLock = null;
+  await releaseWakeLock(lock);
+  if (state.workCount === 0) els.wakeHint.hidden = true;
+}
+
+async function beginWork() {
+  state.workCount += 1;
+  await acquireWorkLock();
+}
+
+async function endWork() {
+  state.workCount = Math.max(0, state.workCount - 1);
+  if (state.workCount === 0) await releaseWorkLock();
+}
+
+function waitUntilVisibleOrCancel() {
+  if (!document.hidden || state.scan?.cancelled) return Promise.resolve();
+  return new Promise((resolve) => {
+    const check = () => {
+      if (!document.hidden || state.scan?.cancelled) {
+        document.removeEventListener("visibilitychange", check);
+        state.scanResume = null;
+        resolve();
+      }
+    };
+    state.scanResume = check;
+    document.addEventListener("visibilitychange", check);
   });
 }
 
@@ -434,26 +588,61 @@ async function scanClip() {
   }
   state.scanning = true;
   els.scanBtn.disabled = true;
+  els.cancelScanBtn.hidden = false;
   els.video.pause();
   const start = state.trimStart;
   const end = state.trimEnd;
   const step = 1 / Math.min(30, state.fps || 30);
-  const samples = [];
-  const total = Math.max(1, Math.ceil((end - start) / step));
-  let i = 0;
+  const times = [];
+  for (let t = start; t <= end + 1e-4; t += step) times.push(Math.min(t, end));
+  state.scan = createScanCursor(times);
+  resetTracking();
+  await beginWork();
   try {
-    for (let t = start; t <= end + 1e-4; t += step) {
-      i += 1;
-      setStatus(`Scanning pose ${i}/${total}…`);
-      await waitForSeek(Math.min(t, end));
-      const pose = detectPose(els.video.currentTime);
-      if (pose) samples.push(pose);
-      state.lastPose = pose;
-      drawScene(pose);
+    while (scanAction(state.scan) !== "done") {
+      const action = scanAction(state.scan);
+      if (action === "cancel") break;
+      if (action === "pause" || document.hidden) {
+        pauseScan(state.scan);
+        const progress = scanProgress(state.scan.index, state.scan.times.length);
+        setStatus(`Scan paused at frame ${progress.done}/${progress.total} (${progress.pct}%).`);
+        await waitUntilVisibleOrCancel();
+        if (state.scan.cancelled) break;
+        resumeScan(state.scan);
+        await acquireWorkLock();
+        continue;
+      }
+      const index = state.scan.index;
+      setStatus(scanProgress(index + 1, state.scan.times.length).label);
+      try {
+        await waitForSeek(state.scan.times[index]);
+      } catch (err) {
+        if (err.code === "hidden" || document.hidden) {
+          pauseScan(state.scan);
+          continue;
+        }
+        throw new Error("Scan stalled while seeking. Try again with the screen on.");
+      }
+      const raw = detectRawPose();
+      const time = els.video.currentTime;
+      const frame = raw ? { t: time, landmarks: raw } : null;
+      if (frame) {
+        const preview = sampleFromLandmarks(state.liveStabilizer.push(raw, time), time);
+        state.lastPose = preview;
+        drawScene(preview);
+      }
+      completeScanFrame(state.scan, frame);
     }
+    if (state.scan.cancelled) {
+      setStatus("Scan cancelled.");
+      return;
+    }
+    const rawFrames = state.scan.frames.filter(Boolean);
+    const samples = stabilizeScan(rawFrames).map((frame) => sampleFromLandmarks(frame.landmarks, frame.t));
     state.samples = samples;
     state.reps = detectReps(samples, els.liftSelect.value, { metersPerPixel: metersPerPixel() });
     renderMetrics();
+    renderTrackingQuality(samples);
     els.analyzeBtn.disabled = samples.length === 0;
     els.exportBtn.disabled = false;
     setStatus(
@@ -465,8 +654,21 @@ async function scanClip() {
     setStatus(err.message || "Pose scan failed. Try again.");
   } finally {
     state.scanning = false;
+    state.scan = null;
     els.scanBtn.disabled = false;
+    els.cancelScanBtn.hidden = true;
+    await endWork();
   }
+}
+
+function renderTrackingQuality(frames = state.samples) {
+  const quality = trackingQuality(frames);
+  els.trackQuality.textContent = frames.length
+    ? `Tracking quality: ${Math.round(quality * 100)}% of frames`
+    : "Tracking quality: scan a clip";
+  const hint = trackingHint(els.liftSelect.value, quality);
+  els.trackHint.hidden = !hint;
+  els.trackHint.textContent = hint;
 }
 
 function pickKeyframeTimes() {
@@ -572,6 +774,7 @@ async function buildAnalyzePayload() {
 
 async function runCritique() {
   els.analyzeBtn.disabled = true;
+  await beginWork();
   try {
     if (!state.samples.length) await scanClip();
     setStatus("Extracting keyframes…");
@@ -600,6 +803,7 @@ async function runCritique() {
     setStatus(err.message || "Analyze failed.");
   } finally {
     els.analyzeBtn.disabled = false;
+    await endWork();
   }
 }
 
@@ -716,10 +920,13 @@ async function renderHistory() {
 async function exportWebm() {
   if (!els.video.src) return;
   setStatus("Exporting annotated WebM…");
+  await beginWork();
   try {
     await exportWebmFrames();
   } catch (err) {
     setStatus(err.message || "Export failed. Try scanning the clip again.");
+  } finally {
+    await endWork();
   }
 }
 
@@ -748,13 +955,27 @@ async function exportWebmFrames() {
     await waitForSeek(Math.min(t, state.trimEnd));
     const pose = sampleAt(els.video.currentTime) || detectPose(els.video.currentTime);
     ctx.drawImage(els.video, 0, 0, w, h);
-    if (els.showPose.checked && pose?.landmarks && state.poseLib) {
-      const drawing = new state.poseLib.DrawingUtils(ctx);
-      drawing.drawConnectors(pose.landmarks, state.poseLib.PoseLandmarker.POSE_CONNECTIONS, {
-        color: "#5ce1ff",
-        lineWidth: 3,
-      });
-      drawing.drawLandmarks(pose.landmarks, { color: "#d6ff4b", radius: 3 });
+    if (els.showPose.checked && pose?.landmarks) {
+      ctx.save();
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = "#5ce1ff";
+      ctx.fillStyle = "#d6ff4b";
+      for (const [a, b] of POSE_CONNECTIONS) {
+        const start = pose.landmarks[a];
+        const end = pose.landmarks[b];
+        if (!isVisible(start) || !isVisible(end)) continue;
+        ctx.beginPath();
+        ctx.moveTo(start.x * w, start.y * h);
+        ctx.lineTo(end.x * w, end.y * h);
+        ctx.stroke();
+      }
+      for (const landmark of pose.landmarks) {
+        if (!isVisible(landmark)) continue;
+        ctx.beginPath();
+        ctx.arc(landmark.x * w, landmark.y * h, 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
     }
     const path = state.samples.filter((s) => s.t <= els.video.currentTime);
     const stroke = (key, color) => {
@@ -813,6 +1034,8 @@ async function onFile(file) {
   state.samples = [];
   state.reps = [];
   state.lastPose = null;
+  resetTracking();
+  renderTrackingQuality([]);
   els.trimStart.max = String(state.duration);
   els.trimEnd.max = String(state.duration);
   els.trimStart.value = "0";
@@ -910,6 +1133,19 @@ function bindUi() {
   els.trimStart.addEventListener("input", syncTrim);
   els.trimEnd.addEventListener("input", syncTrim);
   els.scanBtn.addEventListener("click", () => scanClip());
+  els.cancelScanBtn.addEventListener("click", () => {
+    if (!state.scan) return;
+    cancelScan(state.scan);
+    state.scanResume?.();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      if (state.scanning && state.scan) pauseScan(state.scan);
+      return;
+    }
+    if (state.workCount > 0) acquireWorkLock();
+    state.scanResume?.();
+  });
   els.analyzeBtn.addEventListener("click", () => runCritique());
   els.exportBtn.addEventListener("click", () => exportWebm());
   els.calibrateBtn.addEventListener("click", () => {
@@ -981,7 +1217,11 @@ function bindUi() {
     if (state.samples.length) {
       state.reps = detectReps(state.samples, els.liftSelect.value, { metersPerPixel: metersPerPixel() });
       renderMetrics();
+      renderTrackingQuality(state.samples);
     }
+  });
+  els.qualitySelect.addEventListener("change", () => {
+    loadPose();
   });
   window.addEventListener("resize", () => drawScene(state.lastPose));
 }

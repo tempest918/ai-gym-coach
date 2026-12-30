@@ -69,6 +69,7 @@ h2 { font-size: 1.05rem; }
 }
 .dropzone input { display: none; }
 .dropzone span, .hint, .metric { color: var(--muted); font-size: 0.9rem; }
+#trackHint { color: #ffd27a; }
 .row { display: flex; gap: 0.6rem; align-items: center; }
 .wrap { flex-wrap: wrap; }
 .grow { flex: 1 1 220px; }

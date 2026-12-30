@@ -75,6 +75,16 @@
             <label><input type="checkbox" id="trackHip" checked /> Hips</label>
             <label><input type="checkbox" id="showPose" checked /> Pose overlay</label>
           </div>
+          <label>
+            Tracking quality
+            <select id="qualitySelect">
+              <option value="fast">Fast</option>
+              <option value="full" selected>Full</option>
+              <option value="accurate">Accurate</option>
+            </select>
+          </label>
+          <p id="trackQuality" class="metric">Tracking quality: scan a clip</p>
+          <p id="trackHint" class="hint" hidden></p>
           <p class="hint">Calibrate with a 450 mm plate: pause, then tap both edges of the plate diameter.</p>
           <div class="row wrap">
             <button type="button" id="calibrateBtn" disabled>Calibrate 450 mm</button>
@@ -89,9 +99,11 @@
           </div>
           <div class="row wrap">
             <button type="button" id="scanBtn" class="primary" disabled>Scan clip</button>
+            <button type="button" id="cancelScanBtn" hidden>Cancel scan</button>
             <button type="button" id="analyzeBtn" class="primary" disabled>AI form critique</button>
           </div>
           <p id="workStatus" class="hint"></p>
+          <p id="wakeHint" class="hint" hidden>Keep the screen on while scanning.</p>
         </div>
       </section>
 

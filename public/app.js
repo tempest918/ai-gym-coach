@@ -4,7 +4,7 @@ import {
   videoPixelToContent,
 } from "./overlay-map.js";
 import { renderInlineMarkdown, renderMarkdown } from "./markdown.js";
-import { detectReps, trackingPoint } from "./reps.js";
+import { detectReps, summarizeReps, trackingPoint, velocitySeries, smoothByTime } from "./reps.js";
 
 const MEDIAPIPE_VERSION = "1.5.0";
 const WASM_ROOT = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MEDIAPIPE_VERSION}/wasm`;
@@ -87,6 +87,7 @@ const state = {
   lastPose: null,
   scanning: false,
   lastReport: null,
+  reportFromScan: false,
   raf: 0,
 };
 
@@ -99,10 +100,16 @@ function clamp(n, a, b) {
 }
 
 function mid(a, b) {
-  if (!a && !b) return null;
-  if (!a) return { x: b.x, y: b.y };
-  if (!b) return { x: a.x, y: a.y };
-  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  const left = a && (a.v == null || a.v >= 0.5) ? a : null;
+  const right = b && (b.v == null || b.v >= 0.5) ? b : null;
+  if (!left && !right) return null;
+  if (!left) return { x: right.x, y: right.y, v: right.v ?? 1 };
+  if (!right) return { x: left.x, y: left.y, v: left.v ?? 1 };
+  return {
+    x: (left.x + right.x) / 2,
+    y: (left.y + right.y) / 2,
+    v: Math.min(left.v ?? 1, right.v ?? 1),
+  };
 }
 
 function dist(a, b) {
@@ -305,33 +312,26 @@ function drawScene(pose) {
   }
 }
 
+function countedReps() {
+  return state.reps.filter((rep) => !rep.removed);
+}
+
 function summarizeTelemetry() {
   const scale = metersPerPixel();
-  const reps = state.reps;
-  const mean =
-    reps.length > 0 ? reps.reduce((s, r) => s + r.meanV, 0) / reps.length : null;
-  const peak = reps.length > 0 ? Math.max(...reps.map((r) => r.peakV)) : null;
-  const rom = reps.length > 0 ? reps.reduce((s, r) => s + r.rom, 0) / reps.length : null;
+  const summary = summarizeReps(state.reps, { metersPerPixel: scale });
   return {
     calibrated: Boolean(scale),
     metersPerPixel: scale,
     plateMeters: PLATE_M,
-    repCount: reps.length,
-    meanConcentricVelocity: mean,
-    peakConcentricVelocity: peak,
-    rom,
+    repCount: summary.repCount,
+    meanConcentricVelocity: summary.meanConcentricVelocity,
+    peakConcentricVelocity: summary.peakConcentricVelocity,
+    rom: summary.rom,
     units: scale
       ? { velocity: "m/s", rom: "m" }
       : { velocity: "px/s", rom: "px" },
     trim: { start: state.trimStart, end: state.trimEnd },
-    reps: reps.map((r) => ({
-      index: r.index,
-      bottomT: r.bottomT,
-      lockoutT: r.lockoutT,
-      meanV: r.meanV,
-      peakV: r.peakV,
-      rom: r.rom,
-    })),
+    reps: summary.reps,
   };
 }
 
@@ -341,14 +341,15 @@ function renderMetrics() {
   els.meanVel.textContent = formatVel(tel.meanConcentricVelocity);
   els.peakVel.textContent = formatVel(tel.peakConcentricVelocity);
   els.romVal.textContent = formatRom(tel.rom);
-  els.bestRepBtn.disabled = !state.reps.length;
-  els.worstRepBtn.disabled = !state.reps.length;
+  const active = countedReps();
+  els.bestRepBtn.disabled = !active.length;
+  els.worstRepBtn.disabled = !active.length;
   if (!state.reps.length) {
-    els.repTable.innerHTML = `<tr><td colspan="7">No reps detected in the trimmed range.</td></tr>`;
+    els.repTable.innerHTML = `<tr><td colspan="8">No reps detected in the trimmed range.</td></tr>`;
   } else {
     els.repTable.innerHTML = state.reps
       .map(
-        (r) => `<tr>
+        (r) => `<tr class="${r.removed ? "removed" : ""}">
           <td>${r.index}</td>
           <td>${r.bottomT.toFixed(2)}s</td>
           <td>${r.lockoutT.toFixed(2)}s</td>
@@ -356,6 +357,7 @@ function renderMetrics() {
           <td>${formatVel(r.peakV)}</td>
           <td>${formatRom(r.rom)}</td>
           <td><button type="button" data-jump="${r.bottomT}">Jump</button></td>
+          <td><button type="button" data-rep-toggle="${r.index}">${r.removed ? "Restore" : "Remove"}</button></td>
         </tr>`,
       )
       .join("");
@@ -378,12 +380,11 @@ function drawVelocityChart() {
     .filter((s) => s.p);
   if (pts.length < 2) return;
   const scale = metersPerPixel();
-  const series = [];
-  for (let i = 1; i < pts.length; i += 1) {
-    const dt = Math.max(0.001, pts[i].t - pts[i - 1].t);
-    const dy = pts[i - 1].p.y - pts[i].p.y;
-    series.push({ t: pts[i].t, v: (scale ? dy * scale : dy) / dt });
-  }
+  const ys = smoothByTime(pts.map((s) => ({ t: s.t, y: s.p.y })));
+  const series = velocitySeries(pts, ys).map((v, i) => ({
+    t: pts[i].t,
+    v: scale ? v * scale : v,
+  }));
   const maxAbs = Math.max(0.1, ...series.map((s) => Math.abs(s.v)));
   ctx.strokeStyle = "#2a313c";
   ctx.beginPath();
@@ -450,7 +451,7 @@ async function scanClip() {
     els.exportBtn.disabled = false;
     setStatus(
       samples.length
-        ? `Scan complete: ${samples.length} pose frames, ${state.reps.length} reps.`
+        ? `Scan complete: ${samples.length} pose frames, ${countedReps().length} reps.`
         : "No pose detected. Try a clearer side or 45° view.",
     );
   } finally {
@@ -461,8 +462,8 @@ async function scanClip() {
 
 function pickKeyframeTimes() {
   const times = [];
-  if (state.reps.length) {
-    for (const rep of state.reps) {
+  if (countedReps().length) {
+    for (const rep of countedReps()) {
       const mid = (rep.bottomT + rep.lockoutT) / 2;
       times.push({ t: Math.max(state.trimStart, rep.bottomT - 0.12), role: "descent" });
       times.push({ t: rep.bottomT, role: "bottom" });
@@ -582,6 +583,7 @@ async function runCritique() {
       throw new Error(`${json.error || `Analyze failed (${res.status})`}${detail}`);
     }
     state.lastReport = { ...json, telemetry: payload.telemetry, lift: payload.lift, notes: payload.notes };
+    state.reportFromScan = true;
     renderReport(state.lastReport);
     await saveHistory(state.lastReport);
     setStatus("Critique ready.");
@@ -642,10 +644,11 @@ function openHistoryDb() {
 
 async function saveHistory(entry) {
   const record = {
-    id: `${Date.now()}`,
-    createdAt: new Date().toISOString(),
+    id: entry.id || `${Date.now()}`,
+    createdAt: entry.createdAt || new Date().toISOString(),
     ...entry,
   };
+  state.lastReport = record;
   try {
     const db = await openHistoryDb();
     await new Promise((resolve, reject) => {
@@ -655,7 +658,7 @@ async function saveHistory(entry) {
       tx.onerror = () => reject(tx.error);
     });
   } catch {
-    const prev = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
+    const prev = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]").filter((item) => item.id !== record.id);
     prev.unshift(record);
     localStorage.setItem(HISTORY_KEY, JSON.stringify(prev.slice(0, 30)));
   }
@@ -694,6 +697,7 @@ async function renderHistory() {
       const found = items.find((x) => x.id === btn.dataset.history);
       if (found) {
         state.lastReport = found;
+        state.reportFromScan = false;
         renderReport(found);
       }
     });
@@ -921,16 +925,28 @@ function bindUi() {
       setStatus("Calibration saved. Velocity is now in m/s and ROM in cm.");
     }
   });
-  els.repTable.addEventListener("click", (ev) => {
-    const btn = ev.target.closest("button[data-jump]");
-    if (btn) seekTo(Number(btn.dataset.jump));
+  els.repTable.addEventListener("click", async (ev) => {
+    const jump = ev.target.closest("button[data-jump]");
+    if (jump) seekTo(Number(jump.dataset.jump));
+    const toggle = ev.target.closest("button[data-rep-toggle]");
+    if (!toggle) return;
+    const rep = state.reps.find((item) => String(item.index) === toggle.dataset.repToggle);
+    if (!rep) return;
+    rep.removed = !rep.removed;
+    renderMetrics();
+    if (state.lastReport && state.reportFromScan) {
+      state.lastReport = { ...state.lastReport, telemetry: summarizeTelemetry() };
+      renderReport(state.lastReport);
+      await saveHistory(state.lastReport);
+    }
+    setStatus(rep.removed ? `Rep ${rep.index} removed from the count.` : `Rep ${rep.index} restored.`);
   });
   els.bestRepBtn.addEventListener("click", () => {
-    const best = [...state.reps].sort((a, b) => b.meanV - a.meanV)[0];
+    const best = [...countedReps()].sort((a, b) => b.meanV - a.meanV)[0];
     if (best) seekTo(best.bottomT);
   });
   els.worstRepBtn.addEventListener("click", () => {
-    const worst = [...state.reps].sort((a, b) => a.meanV - b.meanV)[0];
+    const worst = [...countedReps()].sort((a, b) => a.meanV - b.meanV)[0];
     if (worst) seekTo(worst.bottomT);
   });
   els.copyBtn.addEventListener("click", async () => {

@@ -147,11 +147,11 @@ describe("prompt selection", () => {
     assert.match(prompt, /rack command/i);
   });
 
-  it("selects deadlift, pulldown, and custom briefs", () => {
+  it("selects deadlift and custom briefs", () => {
     assert.match(buildAnalysisPrompt({ lift: "deadlift", frames: [] }), /deadlift/i);
-    assert.match(buildAnalysisPrompt({ lift: "lat pulldown", frames: [] }), /lat pulldown/i);
     assert.match(buildAnalysisPrompt({ lift: "custom", frames: [] }), /custom/i);
     assert.equal(normalizeLift("Bench Press"), "bench");
+    assert.equal(normalizeLift("lat pulldown"), "custom");
   });
 });
 

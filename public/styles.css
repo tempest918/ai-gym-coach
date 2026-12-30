@@ -141,6 +141,8 @@ select, input[type="text"] {
 .table-wrap { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
 th, td { text-align: left; padding: 0.45rem 0.35rem; border-bottom: 1px solid var(--line); }
+tr.removed td { color: var(--muted); text-decoration: line-through; }
+tr.removed button { text-decoration: none; }
 #velChart { width: 100%; background: #10151b; border-radius: 12px; }
 .report { line-height: 1.5; overflow-wrap: anywhere; }
 .report > :first-child { margin-top: 0; }

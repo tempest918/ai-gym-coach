@@ -50,11 +50,11 @@ Then open `http://localhost:3000`.
 2. Trim the working set, step frames, and play at 0.25x / 0.5x / 1x.
 3. Scan the clip so MediaPipe PoseLandmarker can track the body.
 4. Optional: pause and tap both edges of a 450 mm plate to calibrate pixels to meters.
-5. Review auto-detected reps, mean/peak concentric velocity, and ROM. Jump to the best or worst rep.
+5. Review auto-detected reps, mean/peak concentric velocity, and ROM. Jump to the best or worst rep, or remove a false rep and restore it later. Removed reps are left out of the count, summary, critique telemetry, and saved history.
 6. Run **AI form critique**. The client extracts JPEG keyframes (≤768 px long edge, quality 0.7), prefers rep bottoms, mid-concentric, and lockouts, and refuses to send a body over Vercel's 4.5 MB request limit.
 7. Export an annotated WebM, copy the summary, or reopen a past report from history (IndexedDB, with a `localStorage` fallback). The critique panel renders the model's Markdown after sanitizing it; **Copy summary** still copies the plain Markdown.
 
-Wrist tracking is the bar-path proxy for bench, deadlift, and pulldown. Squat reps and ROM use hip tracking.
+Wrist tracking is the bar-path proxy for bench and deadlift. Deadlift reps also check that the hips rise with the wrists. Squat reps and ROM use hip tracking.
 
 ## Tests
 
@@ -62,7 +62,7 @@ Wrist tracking is the bar-path proxy for bench, deadlift, and pulldown. Squat re
 npm test
 ```
 
-The suite mocks `fetch` and covers validation failures, the 4.5 MB limit, lift-specific prompts, 429/503 retries, timeouts, the `{ report, cues, model, provider, framesUsed }` response shape, sanitized Markdown rendering of reports, and hysteresis rep counting on synthetic lift trajectories.
+The suite mocks `fetch` and covers validation failures, the 4.5 MB limit, lift-specific prompts, 429/503 retries, timeouts, the `{ report, cues, model, provider, framesUsed }` response shape, sanitized Markdown rendering of reports, hysteresis rep counting on synthetic lift trajectories, and recomputing telemetry after a rep is removed or restored.
 
 ## Vercel environment variables
 

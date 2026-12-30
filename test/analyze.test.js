@@ -191,6 +191,9 @@ describe("provider adapters", () => {
     const sent = JSON.parse(calls[0].init.body);
     assert.equal(sent.contents[0].parts.filter((p) => p.inlineData).length, 2);
     assert.match(sent.contents[0].parts[0].text, /USAPL/);
+    assert.equal(sent.generationConfig.responseJsonSchema.additionalProperties, false);
+    assert.equal(sent.generationConfig.thinkingConfig.thinkingLevel, "low");
+    assert.equal(sent.generationConfig.responseSchema, undefined);
   });
 
   it("calls OpenAI chat completions with image data URLs", async () => {
@@ -308,6 +311,35 @@ describe("retry, timeout, and error hygiene", () => {
     const res = await handler(makeRequest({ lift: "squat", frames: [jpegFrame()] }));
     const text = await res.text();
     assert.equal(text.includes("AIzaSySecretValue999"), false);
+  });
+
+  it("returns redacted upstream detail and never the API key", async () => {
+    const handler = createAnalyzeHandler({
+      env: { AI_PROVIDER: "gemini", AI_MODEL: "gemini-3.8-flash", AI_API_KEY: '"AIzaSySecretValue999"' },
+      sleepImpl: async () => {},
+      fetchImpl: async (_url, init) => {
+        assert.equal(init.headers["x-goog-api-key"], "AIzaSySecretValue999");
+        return statusResponse(
+          400,
+          JSON.stringify({
+            error: {
+              code: 400,
+              message: "API key not valid. Please pass a valid API key. AIzaSySecretValue999",
+              status: "INVALID_ARGUMENT",
+              details: [{ reason: "API_KEY_INVALID" }],
+            },
+          }),
+        );
+      },
+    });
+    const res = await handler(makeRequest({ lift: "squat", frames: [jpegFrame()] }));
+    assert.equal(res.status, 502);
+    const json = await res.json();
+    assert.equal(json.error, "Vision model request failed.");
+    assert.equal(json.upstreamStatus, 400);
+    assert.match(json.detail, /API_KEY_INVALID/);
+    assert.match(json.detail, /\[redacted\]/);
+    assert.equal(JSON.stringify(json).includes("AIzaSySecretValue999"), false);
   });
 
   it("fails closed when AI_API_KEY is missing", async () => {

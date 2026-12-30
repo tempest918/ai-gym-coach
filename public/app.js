@@ -627,7 +627,8 @@ async function runCritique() {
     });
     const json = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error(json.error || `Analyze failed (${res.status})`);
+      const detail = json.detail ? ` ${json.detail}` : "";
+      throw new Error(`${json.error || `Analyze failed (${res.status})`}${detail}`);
     }
     state.lastReport = { ...json, telemetry: payload.telemetry, lift: payload.lift, notes: payload.notes };
     renderReport(state.lastReport);

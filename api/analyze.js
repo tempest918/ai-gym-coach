@@ -1,5 +1,5 @@
 import { buildAnalysisPrompt } from "../lib/prompts.js";
-import { runVisionAnalysis } from "../lib/providers.js";
+import { runVisionAnalysis, sanitizeApiKey } from "../lib/providers.js";
 import { HttpError, redactSecrets, validateAnalyzeBody } from "../lib/validate.js";
 
 export const config = {
@@ -21,6 +21,7 @@ function publicError(err, apiKey) {
   if (err instanceof HttpError) {
     const payload = { error: redactSecrets(err.message, [apiKey]) };
     if (err.extras?.upstreamStatus) payload.upstreamStatus = err.extras.upstreamStatus;
+    if (err.extras?.detail) payload.detail = redactSecrets(err.extras.detail, [apiKey]);
     return jsonResponse(err.status, payload);
   }
   return jsonResponse(500, { error: "Unexpected server error." });
@@ -33,7 +34,7 @@ export function createAnalyzeHandler(deps = {}) {
   const sleepImpl = deps.sleepImpl;
 
   return async function handleAnalyze(request) {
-    const apiKey = env.AI_API_KEY || "";
+    const apiKey = sanitizeApiKey(env.AI_API_KEY);
     try {
       if (request.method === "GET") {
         return jsonResponse(200, {

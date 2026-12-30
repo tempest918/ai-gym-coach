@@ -69,6 +69,27 @@ h2 { font-size: 1.05rem; }
 }
 .dropzone input { display: none; }
 .dropzone span, .hint, .metric { color: var(--muted); font-size: 0.9rem; }
+.film-guide {
+  margin-top: 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 0.55rem 0.75rem 0.7rem;
+  background: #10151b;
+}
+.film-guide summary {
+  cursor: pointer;
+  font-weight: 700;
+  color: var(--text);
+}
+.film-guide picture, .film-guide img {
+  display: block;
+  width: min(100%, 280px);
+  margin: 0.7rem auto 0.4rem;
+  border-radius: 12px;
+}
+.film-guide img[hidden], .film-guide picture[hidden] { display: none; }
+.guide-tips { margin: 0.4rem 0 0; padding-left: 1.15rem; color: var(--muted); }
+.guide-tips li { margin: 0.28rem 0; }
 #trackHint { color: #ffd27a; }
 .row { display: flex; gap: 0.6rem; align-items: center; }
 .wrap { flex-wrap: wrap; }

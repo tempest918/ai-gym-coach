@@ -54,6 +54,50 @@ const MAX_REQUEST_BYTES = Math.floor(4.5 * 1024 * 1024);
 const MAX_EDGE = 768;
 const JPEG_QUALITY = 0.7;
 const HISTORY_KEY = "ai-gym-coach-history";
+const GUIDE_KEY = "ai-gym-coach-film-guide";
+const FILM_GUIDES = {
+  squat: {
+    image: "squat",
+    alt: "Side view of a squat filmed from hip height, with the whole body and near plate inside the phone frame.",
+    tips: [
+      "Film side-on at 90 degrees.",
+      "Put the phone at hip height, about 3 m away.",
+      "Keep the whole body and the near plate in frame.",
+      "Keep the rack uprights from covering the plate.",
+    ],
+  },
+  bench: {
+    image: "bench",
+    alt: "Side view of a bench press filmed at bench height, with the near plate unobstructed.",
+    tips: [
+      "Film side-on at bench height, about 2-3 m away.",
+      "Do not film from the feet or the head end.",
+      "Keep the near plate clear of the uprights and J-hooks.",
+      "Keep the whole lifter in frame.",
+    ],
+  },
+  deadlift: {
+    image: "deadlift",
+    alt: "Side view of a deadlift filmed from knee-to-hip height on a level platform.",
+    tips: [
+      "Film side-on at knee-to-hip height, about 3 m away.",
+      "Keep the whole body and the plate in frame.",
+      "Use a level platform.",
+    ],
+  },
+  custom: {
+    image: null,
+    alt: "",
+    tips: [
+      "Film side-on so the bar path and the whole body stay visible.",
+    ],
+  },
+};
+const COMMON_FILM_TIPS = [
+  "Portrait or landscape both work.",
+  "Keep the phone steady, ideally on a tripod.",
+  "Use good light and do not zoom.",
+];
 const IDB_NAME = "ai-gym-coach";
 const IDB_STORE = "sessions";
 
@@ -68,6 +112,11 @@ const els = {
   fileInput: document.getElementById("fileInput"),
   dropzone: document.getElementById("dropzone"),
   liftSelect: document.getElementById("liftSelect"),
+  filmGuide: document.getElementById("filmGuide"),
+  guidePicture: document.getElementById("guidePicture"),
+  guideWebp: document.getElementById("guideWebp"),
+  guideImage: document.getElementById("guideImage"),
+  guideTips: document.getElementById("guideTips"),
   notesInput: document.getElementById("notesInput"),
   video: document.getElementById("video"),
   overlay: document.getElementById("overlay"),
@@ -1173,8 +1222,38 @@ function enableControls(on) {
   });
 }
 
+function renderFilmGuide() {
+  const guide = FILM_GUIDES[els.liftSelect.value] || FILM_GUIDES.custom;
+  const tips = [...guide.tips, ...COMMON_FILM_TIPS];
+  els.guideTips.innerHTML = tips.map((tip) => `<li>${escapeHtml(tip)}</li>`).join("");
+  if (!guide.image) {
+    els.guidePicture.hidden = true;
+    els.guideImage.removeAttribute("src");
+    els.guideWebp.removeAttribute("srcset");
+    els.guideImage.alt = "";
+    return;
+  }
+  els.guidePicture.hidden = false;
+  els.guideWebp.srcset = `/guides/angle-${guide.image}.webp`;
+  els.guideImage.src = `/guides/angle-${guide.image}.jpg`;
+  els.guideImage.alt = guide.alt;
+}
+
+function restoreFilmGuide() {
+  const saved = localStorage.getItem(GUIDE_KEY);
+  els.filmGuide.open = saved == null ? true : saved === "open";
+}
+
+function rememberFilmGuide() {
+  localStorage.setItem(GUIDE_KEY, els.filmGuide.open ? "open" : "closed");
+}
+
 async function onFile(file) {
   if (!file) return;
+  if (localStorage.getItem(GUIDE_KEY) == null) {
+    els.filmGuide.open = false;
+    rememberFilmGuide();
+  }
   if (state.videoUrl) URL.revokeObjectURL(state.videoUrl);
   state.videoUrl = URL.createObjectURL(file);
   els.video.src = state.videoUrl;
@@ -1396,6 +1475,7 @@ function bindUi() {
     setStatus("Summary copied.");
   });
   els.liftSelect.addEventListener("change", () => {
+    renderFilmGuide();
     if (state.samples.length) {
       state.reps = detectReps(state.samples, els.liftSelect.value, { metersPerPixel: metersPerPixel() });
       renderMetrics();
@@ -1405,10 +1485,13 @@ function bindUi() {
   els.qualitySelect.addEventListener("change", () => {
     loadPose();
   });
+  els.filmGuide.addEventListener("toggle", rememberFilmGuide);
   window.addEventListener("resize", () => drawScene(state.lastPose));
 }
 
 bindUi();
+restoreFilmGuide();
+renderFilmGuide();
 renderHistory();
 loadPose();
 tick();

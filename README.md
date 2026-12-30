@@ -83,9 +83,15 @@ Set these on the Vercel project (Production and Preview):
 | `VERCEL_TOKEN` | Vercel access token with deploy rights |
 | `VERCEL_ORG_ID` | Vercel team/user ID |
 
-The workflow intentionally omits `VERCEL_PROJECT_ID`. On the first run, `vercel pull --yes` auto-links/provisions the project.
+The workflow intentionally omits `VERCEL_PROJECT_ID`. Do not set `VERCEL_ORG_ID` as a workflow environment variable either: current Vercel CLI requires `VERCEL_PROJECT_ID` whenever `VERCEL_ORG_ID` is present. Instead, the workflow links by repository name:
 
-Until those two secrets exist, the first Actions run on `main` is expected to fail at `vercel pull`. After the secrets are added, re-run the workflow.
+```bash
+vercel link --yes --project <repo-name> --scope <VERCEL_ORG_ID> --token=<VERCEL_TOKEN>
+```
+
+On CLI 69, `vercel link --yes --project <name>` creates the project when it does not exist, and `--scope` accepts a team ID or slug. After that link, `pull` / `build` / `deploy --prebuilt` use the generated `.vercel` project link.
+
+Until `VERCEL_TOKEN` and `VERCEL_ORG_ID` exist as GitHub secrets, the Actions run fails at the Vercel CLI steps. After the first successful deploy, add `AI_PROVIDER`, `AI_MODEL`, and `AI_API_KEY` in the new Vercel project's environment variables, then re-run the workflow so production picks them up.
 
 Pushes to `main` deploy production. Pull requests get a preview URL comment.
 

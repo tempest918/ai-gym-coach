@@ -48,11 +48,11 @@ Then open `http://localhost:3000`.
 
 1. Upload a phone or gym clip. Portrait video is fine.
 2. Trim the working set, step frames, and play at 0.25x / 0.5x / 1x.
-3. Scan the clip so MediaPipe PoseLandmarker can track the body. Tracking defaults to the Full model; Fast uses Lite and Accurate uses Heavy. The scan shows frame progress and can be cancelled. If the screen sleeps, the scan pauses and resumes from the last finished frame.
-4. Optional: pause and tap both edges of a 450 mm plate to calibrate pixels to meters.
+3. Scan the clip so MediaPipe PoseLandmarker can track the body. Open Settings (gear) to change pose quality, bar tracking, overlays, plate diameter, and units. Tracking defaults to the Full model; Fast uses Lite and Accurate uses Heavy. The scan shows frame progress and can be cancelled. If the screen sleeps, the scan pauses and resumes from the last finished frame.
+4. Optional: in Settings, pause and tap both edges of the plate to calibrate pixels to meters. Plate diameter defaults to 450 mm.
 5. Review auto-detected reps, mean/peak concentric velocity, and ROM. Jump to the best or worst rep, or remove a false rep and restore it later. Removed reps are left out of the count, summary, critique telemetry, and saved history.
 6. Run **AI form critique**. The client extracts JPEG keyframes (≤768 px long edge, quality 0.7), prefers rep bottoms, mid-concentric, and lockouts, and refuses to send a body over Vercel's 4.5 MB request limit.
-7. Export an annotated WebM, copy the summary, or reopen a past report from history (IndexedDB, with a `localStorage` fallback). The critique panel renders the model's Markdown after sanitizing it; **Copy summary** still copies the plain Markdown.
+7. Export an annotated WebM, copy the summary, or reopen a past report from Settings → Data (IndexedDB, with a `localStorage` fallback). The critique panel renders the model's Markdown after sanitizing it; **Copy summary** still copies the plain Markdown. Display, tracking, calibration, units, and history settings persist in `localStorage`. Turn **Show tips & hints** off to hide the film guide and other coaching notes.
 
 Each scan auto-detects the nearest plate and tracks its center as the bar path. Wrist tracking is the fallback when no plate is found. Deadlift reps also check that the hips rise with the wrists. Squat reps and ROM use hip tracking. The overlay drops low-visibility joints, and a weak tracking score asks for a side-on camera at about hip height.
 

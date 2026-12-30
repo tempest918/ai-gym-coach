@@ -40,6 +40,12 @@ import {
   toGrayscale,
   trackBarFrame,
 } from "./bar-tracker.js";
+import {
+  displayUnits,
+  hintsVisible,
+  loadSettings,
+  saveSettings,
+} from "./settings.js";
 
 const MEDIAPIPE_VERSION = "1.5.0";
 const WASM_ROOT = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MEDIAPIPE_VERSION}/wasm`;
@@ -49,7 +55,6 @@ const MODEL_URLS = {
   accurate: "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_heavy/float16/1/pose_landmarker_heavy.task",
 };
 
-const PLATE_M = 0.45;
 const MAX_REQUEST_BYTES = Math.floor(4.5 * 1024 * 1024);
 const MAX_EDGE = 768;
 const JPEG_QUALITY = 0.7;
@@ -57,7 +62,7 @@ const HISTORY_KEY = "ai-gym-coach-history";
 const GUIDE_KEY = "ai-gym-coach-film-guide";
 const FILM_GUIDES = {
   squat: {
-    image: "squat",
+    image: "squat-v2",
     alt: "Side view of a squat filmed from hip height, with the whole body and near plate inside the phone frame.",
     tips: [
       "Film side-on at 90 degrees.",
@@ -129,12 +134,23 @@ const els = {
   trimStartLabel: document.getElementById("trimStartLabel"),
   trimEndLabel: document.getElementById("trimEndLabel"),
   timeLabel: document.getElementById("timeLabel"),
+  settingsBtn: document.getElementById("settingsBtn"),
+  settingsDialog: document.getElementById("settingsDialog"),
+  settingsCloseBtn: document.getElementById("settingsCloseBtn"),
+  showTips: document.getElementById("showTips"),
+  hideTipsBtn: document.getElementById("hideTipsBtn"),
+  tipsOffNote: document.getElementById("tipsOffNote"),
   trackWrist: document.getElementById("trackWrist"),
   trackHip: document.getElementById("trackHip"),
   showPose: document.getElementById("showPose"),
+  showTrail: document.getElementById("showTrail"),
   qualitySelect: document.getElementById("qualitySelect"),
+  barModeSelect: document.getElementById("barModeSelect"),
+  plateMm: document.getElementById("plateMm"),
+  unitsSelect: document.getElementById("unitsSelect"),
   trackQuality: document.getElementById("trackQuality"),
   trackHint: document.getElementById("trackHint"),
+  barHint: document.getElementById("barHint"),
   trackBarBtn: document.getElementById("trackBarBtn"),
   clearBarBtn: document.getElementById("clearBarBtn"),
   barLabel: document.getElementById("barLabel"),
@@ -144,6 +160,8 @@ const els = {
   scanBtn: document.getElementById("scanBtn"),
   cancelScanBtn: document.getElementById("cancelScanBtn"),
   wakeHint: document.getElementById("wakeHint"),
+  rescanNote: document.getElementById("rescanNote"),
+  clearHistoryBtn: document.getElementById("clearHistoryBtn"),
   analyzeBtn: document.getElementById("analyzeBtn"),
   workStatus: document.getElementById("workStatus"),
   modelStatus: document.getElementById("modelStatus"),
@@ -195,6 +213,9 @@ const state = {
   lastReport: null,
   reportFromScan: false,
   raf: 0,
+  settings: loadSettings(),
+  settingsReturnFocus: null,
+  tipsNoteTimer: 0,
 };
 
 function setStatus(text) {
@@ -226,14 +247,24 @@ function metersPerPixel() {
   return state.calibration?.metersPerPixel || null;
 }
 
+function plateMeters() {
+  return state.settings.plateMm / 1000;
+}
+
 function formatVel(v) {
   if (v == null || Number.isNaN(v)) return "—";
-  return metersPerPixel() ? `${v.toFixed(2)} m/s` : `${v.toFixed(1)} px/s`;
+  const scale = metersPerPixel();
+  if (displayUnits(state.settings, Boolean(scale)) === "metric") return `${v.toFixed(2)} m/s`;
+  const px = scale ? v / scale : v;
+  return `${px.toFixed(1)} px/s`;
 }
 
 function formatRom(v) {
   if (v == null || Number.isNaN(v)) return "—";
-  return metersPerPixel() ? `${(v * 100).toFixed(1)} cm` : `${v.toFixed(0)} px`;
+  const scale = metersPerPixel();
+  if (displayUnits(state.settings, Boolean(scale)) === "metric") return `${(v * 100).toFixed(1)} cm`;
+  const px = scale ? v / scale : v;
+  return `${px.toFixed(0)} px`;
 }
 
 function videoSize() {
@@ -446,9 +477,11 @@ function drawScene(pose) {
     ctx.stroke();
     ctx.restore();
   };
-  if (state.samples.some((sample) => sample.bar)) drawPath("bar", "#d6ff4b");
-  else if (els.trackWrist.checked) drawPath("wrist", "#d6ff4b");
-  if (els.trackHip.checked) drawPath("hip", "#ff7ad9");
+  if (els.showTrail.checked) {
+    if (state.samples.some((sample) => sample.bar)) drawPath("bar", "#d6ff4b");
+    else if (els.trackWrist.checked) drawPath("wrist", "#d6ff4b");
+    if (els.trackHip.checked) drawPath("hip", "#ff7ad9");
+  }
   const barNow = sampleAt(els.video.currentTime)?.bar || state.barOverride;
   if (barNow?.x != null) {
     const mapped = toOverlayPoint(barNow, box);
@@ -500,7 +533,7 @@ function summarizeTelemetry() {
   return {
     calibrated: Boolean(scale),
     metersPerPixel: scale,
-    plateMeters: PLATE_M,
+    plateMeters: plateMeters(),
     repCount: summary.repCount,
     meanConcentricVelocity: summary.meanConcentricVelocity,
     peakConcentricVelocity: summary.peakConcentricVelocity,
@@ -635,7 +668,7 @@ async function waitForSeek(time) {
 async function acquireWorkLock() {
   if (state.wakeLock) return;
   state.wakeLock = await acquireWakeLock();
-  if (!wakeLockSupported()) els.wakeHint.hidden = false;
+  if (!wakeLockSupported() && hintsVisible(state.settings)) els.wakeHint.hidden = false;
 }
 
 async function releaseWorkLock() {
@@ -703,6 +736,12 @@ function seedTracker(frame, point, time) {
 }
 
 function updateBarLabel() {
+  if (state.settings.barMode === "wrists" && !state.barOverride) {
+    els.barLabel.textContent = "Bar: wrists only";
+    els.barHint.textContent = "Wrist tracking is on. Switch back to Auto plate in Settings to track the bar from the plate.";
+    return;
+  }
+  els.barHint.textContent = "Each scan auto-detects the plate and tracks the bar. Use Adjust bar point if it locks onto the wrong spot.";
   if (state.barSource === "plate" && state.calibration?.auto) {
     els.barLabel.textContent = state.calibration.approximate
       ? "Bar: auto-detected plate (calibration approximate)"
@@ -772,7 +811,7 @@ async function scanClip() {
             y: state.barOverride.y * gray.scale,
             radius: 6,
           };
-        } else {
+        } else if (state.settings.barMode !== "wrists") {
           const plate = pickPlate(detectPlates(gray.gray, gray.width, gray.height), wristsInFrame(raw, gray));
           if (plate) {
             seed = plate;
@@ -783,7 +822,7 @@ async function scanClip() {
       }
       if (state.scan.barTracker) {
         const tracked = trackBarFrame(state.scan.barTracker, gray, time);
-        if (!tracked && !state.barOverride) {
+        if (!tracked && !state.barOverride && state.settings.barMode !== "wrists") {
           const plate = pickPlate(detectPlates(gray.gray, gray.width, gray.height), wristsInFrame(raw, gray));
           if (plate) {
             state.scan.plate = plate;
@@ -819,16 +858,18 @@ async function scanClip() {
     }
     state.barSource = samples.some((sample) => sample.bar) ? "plate" : "wrist";
     if (state.barSource === "plate" && state.scan.plate && !state.calibration?.manual) {
+      const diameterPx = state.scan.plate.diameter / (state.scan.scale || 1);
       const auto = calibrationFromPlate({
         ...state.scan.plate,
-        diameter: state.scan.plate.diameter / (state.scan.scale || 1),
-      });
+        diameter: diameterPx,
+      }, plateMeters());
       if (auto.calibrated) {
         state.calibration = {
           metersPerPixel: auto.metersPerPixel,
           auto: true,
           approximate: false,
           points: null,
+          diameterPx,
         };
         els.calLabel.textContent = `Scale: auto from plate, ${(auto.metersPerPixel).toExponential(3)} m/px`;
       } else {
@@ -842,6 +883,7 @@ async function scanClip() {
     renderTrackingQuality(samples);
     els.analyzeBtn.disabled = samples.length === 0;
     els.exportBtn.disabled = false;
+    els.rescanNote.hidden = true;
     setStatus(
       samples.length
         ? `Scan complete: ${samples.length} pose frames, ${countedReps().length} reps.`
@@ -866,8 +908,9 @@ function renderTrackingQuality(frames = state.samples) {
   const hint = els.liftSelect.value === "bench" && !state.barOverride
     ? "Bench arms are often hidden from the foot end. The scan tracks the plate automatically."
     : trackingHint(els.liftSelect.value, quality);
-  els.trackHint.hidden = !hint;
-  els.trackHint.textContent = hint;
+  const showHint = Boolean(hint) && hintsVisible(state.settings);
+  els.trackHint.hidden = !showHint;
+  els.trackHint.textContent = hint || "";
 }
 
 function pickKeyframeTimes() {
@@ -1092,6 +1135,24 @@ async function loadHistory() {
   }
 }
 
+async function clearHistory() {
+  if (!window.confirm("Clear all saved reports?")) return;
+  try {
+    const db = await openHistoryDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, "readwrite");
+      tx.objectStore(IDB_STORE).clear();
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    localStorage.removeItem(HISTORY_KEY);
+  }
+  localStorage.removeItem(HISTORY_KEY);
+  await renderHistory();
+  setStatus("History cleared.");
+}
+
 async function renderHistory() {
   const items = await loadHistory();
   if (!items.length) {
@@ -1190,9 +1251,11 @@ async function exportWebmFrames() {
       ctx.stroke();
       ctx.shadowBlur = 0;
     };
-    if (state.samples.some((sample) => sample.bar)) stroke("bar", "#d6ff4b");
-    else if (els.trackWrist.checked) stroke("wrist", "#d6ff4b");
-    if (els.trackHip.checked) stroke("hip", "#ff7ad9");
+    if (els.showTrail.checked) {
+      if (state.samples.some((sample) => sample.bar)) stroke("bar", "#d6ff4b");
+      else if (els.trackWrist.checked) stroke("wrist", "#d6ff4b");
+      if (els.trackHip.checked) stroke("hip", "#ff7ad9");
+    }
   }
   recorder.stop();
   await done;
@@ -1242,6 +1305,92 @@ function renderFilmGuide() {
 function restoreFilmGuide() {
   const saved = localStorage.getItem(GUIDE_KEY);
   els.filmGuide.open = saved == null ? true : saved === "open";
+}
+
+function persistSettings() {
+  state.settings = saveSettings(state.settings);
+}
+
+function applySettingsToUi() {
+  els.showTips.checked = state.settings.showTips;
+  els.trackWrist.checked = state.settings.showWrist;
+  els.trackHip.checked = state.settings.showHip;
+  els.showPose.checked = state.settings.showPose;
+  els.showTrail.checked = state.settings.showTrail;
+  els.qualitySelect.value = state.settings.quality;
+  els.barModeSelect.value = state.settings.barMode;
+  els.plateMm.value = String(state.settings.plateMm);
+  els.unitsSelect.value = state.settings.units;
+  applyHintVisibility();
+  updateBarLabel();
+}
+
+function applyHintVisibility() {
+  const show = hintsVisible(state.settings);
+  els.filmGuide.hidden = !show;
+  els.barHint.hidden = !show;
+  if (!show) {
+    els.trackHint.hidden = true;
+    els.wakeHint.hidden = true;
+  } else if (state.samples.length) {
+    renderTrackingQuality(state.samples);
+  }
+}
+
+function setTipsVisible(show, announce = false) {
+  state.settings.showTips = show;
+  persistSettings();
+  els.showTips.checked = show;
+  applyHintVisibility();
+  if (!show && announce) {
+    els.tipsOffNote.hidden = false;
+    clearTimeout(state.tipsNoteTimer);
+    state.tipsNoteTimer = setTimeout(() => {
+      els.tipsOffNote.hidden = true;
+    }, 4000);
+  } else if (show) {
+    els.tipsOffNote.hidden = true;
+  }
+}
+
+function noteRescanNeeded() {
+  els.rescanNote.hidden = false;
+}
+
+function applyPlateDiameter() {
+  const next = Number(els.plateMm.value);
+  state.settings.plateMm = next;
+  persistSettings();
+  els.plateMm.value = String(state.settings.plateMm);
+  if (!state.calibration) return;
+  if (state.calibration.points?.length === 2) {
+    const px = dist(state.calibration.points[0], state.calibration.points[1]);
+    if (px >= 4) state.calibration.metersPerPixel = plateMeters() / px;
+  } else if (state.calibration.diameterPx) {
+    state.calibration.metersPerPixel = plateMeters() / state.calibration.diameterPx;
+  }
+  els.calLabel.textContent = `Scale: ${state.calibration.metersPerPixel.toExponential(3)} m/px from ${state.settings.plateMm} mm plate`;
+  if (state.samples.length) {
+    state.reps = detectReps(state.samples, els.liftSelect.value, { metersPerPixel: metersPerPixel() });
+    renderMetrics();
+  }
+}
+
+function focusableIn(root) {
+  return [...root.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')]
+    .filter((el) => !el.disabled && el.getClientRects().length);
+}
+
+function openSettings() {
+  state.settingsReturnFocus = document.activeElement;
+  els.settingsDialog.showModal();
+  const first = focusableIn(els.settingsDialog)[0];
+  first?.focus();
+}
+
+function closeSettings() {
+  if (els.settingsDialog.open) els.settingsDialog.close();
+  state.settingsReturnFocus?.focus?.();
 }
 
 function rememberFilmGuide() {
@@ -1398,10 +1547,11 @@ function bindUi() {
     setStatus("Manual bar point cleared. The next scan will auto-detect the plate.");
   });
   els.calibrateBtn.addEventListener("click", () => {
+    closeSettings();
     state.calibrating = true;
     state.calPoints = [];
     els.stage.classList.add("calibrating");
-    setStatus("Tap both edges of a 450 mm plate.");
+    setStatus(`Tap both edges of a ${state.settings.plateMm} mm plate.`);
   });
   els.clearCalBtn.addEventListener("click", () => {
     state.calibration = null;
@@ -1431,13 +1581,13 @@ function bindUi() {
         return;
       }
       state.calibration = {
-        metersPerPixel: PLATE_M / px,
+        metersPerPixel: plateMeters() / px,
         manual: true,
         points: [...state.calPoints],
       };
       state.calibrating = false;
       els.stage.classList.remove("calibrating");
-      els.calLabel.textContent = `Scale: ${(PLATE_M / px).toExponential(3)} m/px from 450 mm plate`;
+      els.calLabel.textContent = `Scale: ${(plateMeters() / px).toExponential(3)} m/px from ${state.settings.plateMm} mm plate`;
       if (state.samples.length) {
         state.reps = detectReps(state.samples, els.liftSelect.value, { metersPerPixel: metersPerPixel() });
         renderMetrics();
@@ -1483,13 +1633,68 @@ function bindUi() {
     }
   });
   els.qualitySelect.addEventListener("change", () => {
+    state.settings.quality = els.qualitySelect.value;
+    persistSettings();
+    noteRescanNeeded();
     loadPose();
   });
+  els.barModeSelect.addEventListener("change", () => {
+    state.settings.barMode = els.barModeSelect.value;
+    persistSettings();
+    noteRescanNeeded();
+    updateBarLabel();
+  });
+  els.unitsSelect.addEventListener("change", () => {
+    state.settings.units = els.unitsSelect.value;
+    persistSettings();
+    renderMetrics();
+  });
+  els.plateMm.addEventListener("change", () => applyPlateDiameter());
+  const persistDisplay = () => {
+    state.settings.showTips = els.showTips.checked;
+    state.settings.showWrist = els.trackWrist.checked;
+    state.settings.showHip = els.trackHip.checked;
+    state.settings.showPose = els.showPose.checked;
+    state.settings.showTrail = els.showTrail.checked;
+    persistSettings();
+    if (state.settings.showTips) els.tipsOffNote.hidden = true;
+    applyHintVisibility();
+    drawScene(state.lastPose);
+  };
+  [els.showTips, els.trackWrist, els.trackHip, els.showPose, els.showTrail].forEach((el) => {
+    el.addEventListener("change", persistDisplay);
+  });
+  els.hideTipsBtn.addEventListener("click", () => setTipsVisible(false, true));
+  els.settingsBtn.addEventListener("click", () => openSettings());
+  els.settingsCloseBtn.addEventListener("click", () => closeSettings());
+  els.settingsDialog.addEventListener("click", (ev) => {
+    if (ev.target === els.settingsDialog) closeSettings();
+  });
+  els.settingsDialog.addEventListener("cancel", (ev) => {
+    ev.preventDefault();
+    closeSettings();
+  });
+  els.settingsDialog.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Tab") return;
+    const items = focusableIn(els.settingsDialog);
+    if (!items.length) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (ev.shiftKey && document.activeElement === first) {
+      ev.preventDefault();
+      last.focus();
+    } else if (!ev.shiftKey && document.activeElement === last) {
+      ev.preventDefault();
+      first.focus();
+    }
+  });
+  els.clearHistoryBtn.addEventListener("click", () => clearHistory());
   els.filmGuide.addEventListener("toggle", rememberFilmGuide);
   window.addEventListener("resize", () => drawScene(state.lastPose));
 }
 
 bindUi();
+applySettingsToUi();
 restoreFilmGuide();
 renderFilmGuide();
 renderHistory();

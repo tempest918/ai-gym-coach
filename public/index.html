@@ -13,7 +13,14 @@
         <p class="eyebrow">Lift analysis</p>
         <h1>AI Gym Coach</h1>
       </div>
-      <p class="status-pill" id="modelStatus">Pose model loading…</p>
+      <div class="topbar-actions">
+        <p class="status-pill" id="modelStatus">Pose model loading…</p>
+        <button type="button" id="settingsBtn" class="icon-btn" aria-haspopup="dialog" aria-controls="settingsDialog" aria-label="Settings">
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+            <path fill="currentColor" d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.03 7.03 0 0 0-1.63-.94l-.36-2.54A.5.5 0 0 0 13.9 2h-3.8a.5.5 0 0 0-.5.42l-.36 2.54c-.59.24-1.13.55-1.63.94l-2.39-.96a.5.5 0 0 0-.6.22L2.7 8.48a.5.5 0 0 0 .12.64L4.85 10.7c-.04.31-.06.63-.06.94s.02.63.06.94L2.82 14.16a.5.5 0 0 0-.12.64l1.92 3.32c.13.23.4.32.64.22l2.39-.96c.5.39 1.04.7 1.63.94l.36 2.54c.05.24.26.42.5.42h3.8c.24 0 .45-.18.5-.42l.36-2.54c.59-.24 1.13-.55 1.63-.94l2.39.96c.24.1.51 0 .64-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58ZM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7Z"/>
+          </svg>
+        </button>
+      </div>
     </header>
 
     <main>
@@ -45,7 +52,9 @@
             <img id="guideImage" alt="" />
           </picture>
           <ul id="guideTips" class="guide-tips"></ul>
+          <button type="button" id="hideTipsBtn" class="text-link">Hide tips</button>
         </details>
+        <p id="tipsOffNote" class="hint" hidden>Tips are off. Turn them back on in Settings.</p>
       </section>
 
       <section class="stage-grid">
@@ -74,33 +83,18 @@
             Clip end <span id="trimEndLabel">0.00s</span>
             <input id="trimEnd" type="range" min="0" max="1" step="0.01" value="1" disabled />
           </label>
+          <div class="row wrap contextual-actions">
+            <button type="button" id="trackBarBtn" disabled>Adjust bar point</button>
+            <button type="button" id="clearBarBtn" disabled>Clear bar point</button>
+          </div>
         </div>
 
         <div class="panel controls-panel">
           <h2>Tracking</h2>
-          <div class="toggle-row">
-            <label><input type="checkbox" id="trackWrist" checked /> Wrists / bar path</label>
-            <label><input type="checkbox" id="trackHip" checked /> Hips</label>
-            <label><input type="checkbox" id="showPose" checked /> Pose overlay</label>
-          </div>
-          <label>
-            Tracking quality
-            <select id="qualitySelect">
-              <option value="fast">Fast</option>
-              <option value="full" selected>Full</option>
-              <option value="accurate">Accurate</option>
-            </select>
-          </label>
           <p id="trackQuality" class="metric">Tracking quality: scan a clip</p>
           <p id="trackHint" class="hint" hidden></p>
-          <p class="hint">Each scan auto-detects the plate and tracks the bar. Use Adjust bar point if it locks onto the wrong spot.</p>
+          <p id="barHint" class="hint">Each scan auto-detects the plate and tracks the bar. Use Adjust bar point if it locks onto the wrong spot.</p>
           <p id="barLabel" class="metric">Bar: wrists (no plate found)</p>
-          <div class="row wrap">
-            <button type="button" id="trackBarBtn" disabled>Adjust bar point</button>
-            <button type="button" id="clearBarBtn" disabled>Clear bar point</button>
-            <button type="button" id="calibrateBtn" disabled>Calibrate 450 mm</button>
-            <button type="button" id="clearCalBtn" disabled>Clear scale</button>
-          </div>
           <p id="calLabel" class="metric">Scale: uncalibrated (px units)</p>
           <div class="metrics">
             <div><span>Reps</span><strong id="repCount">0</strong></div>
@@ -115,6 +109,7 @@
           </div>
           <p id="workStatus" class="hint"></p>
           <p id="wakeHint" class="hint" hidden>Keep the screen on while scanning.</p>
+          <p id="rescanNote" class="hint" hidden>Scan the clip again to apply the new tracking settings.</p>
         </div>
       </section>
 
@@ -167,14 +162,80 @@
 
       <section class="panel">
         <div class="section-head">
-          <h2>Export & history</h2>
+          <h2>Export</h2>
         </div>
         <div class="row wrap">
           <button type="button" id="exportBtn" disabled>Export annotated WebM</button>
         </div>
-        <div id="historyList" class="history"></div>
       </section>
     </main>
+
+    <dialog id="settingsDialog" class="settings-dialog" aria-labelledby="settingsTitle">
+      <div class="settings-sheet">
+        <div class="settings-head">
+          <h2 id="settingsTitle">Settings</h2>
+          <button type="button" id="settingsCloseBtn">Close</button>
+        </div>
+
+        <section class="settings-section">
+          <h3>Display</h3>
+          <label class="check"><input type="checkbox" id="showTips" checked /> Show tips &amp; hints</label>
+          <label class="check"><input type="checkbox" id="trackWrist" checked /> Wrists / bar path</label>
+          <label class="check"><input type="checkbox" id="trackHip" checked /> Hips</label>
+          <label class="check"><input type="checkbox" id="showPose" checked /> Pose overlay</label>
+          <label class="check"><input type="checkbox" id="showTrail" checked /> Trajectory trail</label>
+        </section>
+
+        <section class="settings-section">
+          <h3>Tracking</h3>
+          <label>
+            Pose model quality
+            <select id="qualitySelect">
+              <option value="fast">Fast</option>
+              <option value="full" selected>Full</option>
+              <option value="accurate">Accurate</option>
+            </select>
+          </label>
+          <label>
+            Bar tracking
+            <select id="barModeSelect">
+              <option value="auto" selected>Auto plate</option>
+              <option value="wrists">Wrists only</option>
+            </select>
+          </label>
+          <p class="hint">Changing model quality or bar tracking needs another scan.</p>
+        </section>
+
+        <section class="settings-section">
+          <h3>Calibration</h3>
+          <label>
+            Plate diameter (mm)
+            <input id="plateMm" type="number" min="100" max="1000" step="1" value="450" />
+          </label>
+          <div class="row wrap">
+            <button type="button" id="calibrateBtn" disabled>Calibrate plate</button>
+            <button type="button" id="clearCalBtn" disabled>Clear scale</button>
+          </div>
+        </section>
+
+        <section class="settings-section">
+          <h3>Units</h3>
+          <label>
+            Display units
+            <select id="unitsSelect">
+              <option value="metric" selected>Metric when calibrated (m/s, cm)</option>
+              <option value="px">Pixels (px/s, px)</option>
+            </select>
+          </label>
+        </section>
+
+        <section class="settings-section">
+          <h3>Data</h3>
+          <div id="historyList" class="history"></div>
+          <button type="button" id="clearHistoryBtn">Clear history</button>
+        </section>
+      </div>
+    </dialog>
 
     <script type="module" src="/app.js"></script>
   </body>

@@ -62,7 +62,7 @@ Wrist tracking is the bar-path proxy for bench and deadlift. Deadlift reps also 
 npm test
 ```
 
-The suite mocks `fetch` and covers validation failures, the 4.5 MB limit, lift-specific prompts, 429/503 retries, timeouts, the `{ report, cues, model, provider, framesUsed }` response shape, sanitized Markdown rendering of reports, hysteresis rep counting on synthetic lift trajectories, and recomputing telemetry after a rep is removed or restored.
+The suite mocks `fetch` and covers validation failures, the 4.5 MB limit, lift-specific prompts, 429/503 retries, timeouts, the `{ report, cues, model, provider, framesUsed }` response shape, sanitized Markdown rendering of reports, hysteresis rep counting on synthetic lift trajectories, recomputing telemetry after a rep is removed or restored, and keeping MediaPipe video timestamps strictly increasing across rescans.
 
 ## Vercel environment variables
 

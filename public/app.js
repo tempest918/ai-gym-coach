@@ -5,6 +5,7 @@ import {
 } from "./overlay-map.js";
 import { renderInlineMarkdown, renderMarkdown } from "./markdown.js";
 import { detectReps, summarizeReps, trackingPoint, velocitySeries, smoothByTime } from "./reps.js";
+import { friendlyPoseError, nextPoseTimestamp } from "./pose-time.js";
 
 const MEDIAPIPE_VERSION = "1.5.0";
 const WASM_ROOT = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MEDIAPIPE_VERSION}/wasm`;
@@ -86,6 +87,7 @@ const state = {
   calPoints: [],
   lastPose: null,
   scanning: false,
+  poseTs: -1,
   lastReport: null,
   reportFromScan: false,
   raf: 0,
@@ -237,9 +239,14 @@ function poseFromResult(result, t) {
 
 function detectPose(time) {
   if (!state.landmarker || els.video.readyState < 2) return null;
-  const ts = Math.max(0, time * 1000);
-  const result = state.landmarker.detectForVideo(els.video, ts);
-  return poseFromResult(result, time);
+  state.poseTs = nextPoseTimestamp(state.poseTs, performance.now());
+  try {
+    const result = state.landmarker.detectForVideo(els.video, state.poseTs);
+    return poseFromResult(result, time);
+  } catch (err) {
+    console.error(err);
+    throw new Error(friendlyPoseError(err));
+  }
 }
 
 function drawScene(pose) {
@@ -454,6 +461,8 @@ async function scanClip() {
         ? `Scan complete: ${samples.length} pose frames, ${countedReps().length} reps.`
         : "No pose detected. Try a clearer side or 45° view.",
     );
+  } catch (err) {
+    setStatus(err.message || "Pose scan failed. Try again.");
   } finally {
     state.scanning = false;
     els.scanBtn.disabled = false;
@@ -707,6 +716,14 @@ async function renderHistory() {
 async function exportWebm() {
   if (!els.video.src) return;
   setStatus("Exporting annotated WebM…");
+  try {
+    await exportWebmFrames();
+  } catch (err) {
+    setStatus(err.message || "Export failed. Try scanning the clip again.");
+  }
+}
+
+async function exportWebmFrames() {
   const { w, h } = videoSize();
   const canvas = document.createElement("canvas");
   canvas.width = w;
@@ -819,8 +836,14 @@ function tick() {
     els.timeLabel.textContent = `${els.video.currentTime.toFixed(2)}s`;
     let pose = state.lastPose;
     if (!els.video.paused && state.landmarker) {
-      pose = detectPose(els.video.currentTime) || pose;
-      state.lastPose = pose;
+      try {
+        pose = detectPose(els.video.currentTime) || pose;
+        state.lastPose = pose;
+      } catch (err) {
+        els.video.pause();
+        els.playBtn.textContent = "Play";
+        setStatus(err.message || "Pose tracking failed. Try scanning the clip again.");
+      }
     } else if (state.samples.length) {
       pose = sampleAt(els.video.currentTime) || pose;
     }

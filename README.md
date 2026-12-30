@@ -62,7 +62,7 @@ Wrist tracking is the bar-path proxy for bench, deadlift, and pulldown. Squat re
 npm test
 ```
 
-The suite mocks `fetch` and covers validation failures, the 4.5 MB limit, lift-specific prompts, 429/503 retries, timeouts, the `{ report, cues, model, provider, framesUsed }` response shape, and sanitized Markdown rendering of reports.
+The suite mocks `fetch` and covers validation failures, the 4.5 MB limit, lift-specific prompts, 429/503 retries, timeouts, the `{ report, cues, model, provider, framesUsed }` response shape, sanitized Markdown rendering of reports, and hysteresis rep counting on synthetic lift trajectories.
 
 ## Vercel environment variables
 

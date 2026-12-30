@@ -1,0 +1,90 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { detectReps } from "../public/reps.js";
+
+const FPS = 30;
+const TOP = 120;
+const BOTTOM = 420;
+
+function sample(t, y) {
+  return { t, wrist: { x: 200, y }, hip: { x: 200, y: y + 40 } };
+}
+
+function series(segments) {
+  const out = [];
+  let t = 0;
+  for (const segment of segments) {
+    const steps = Math.max(1, Math.round(segment.seconds * FPS));
+    for (let i = 0; i < steps; i += 1) {
+      const u = steps === 1 ? 1 : i / (steps - 1);
+      const y = segment.from + (segment.to - segment.from) * u;
+      const wobble = segment.wobble ? Math.sin(i * 1.7) * segment.wobble : 0;
+      out.push(sample(t, y + wobble));
+      t += 1 / FPS;
+    }
+  }
+  return out;
+}
+
+describe("detectReps hysteresis", () => {
+  it("counts a deadlift single with a mid-pull stall and a lower/reset as 1", () => {
+    const samples = series([
+      { seconds: 0.4, from: BOTTOM, to: BOTTOM },
+      { seconds: 1.6, from: BOTTOM, to: 280 },
+      { seconds: 0.8, from: 280, to: 286, wobble: 8 },
+      { seconds: 2.1, from: 286, to: TOP },
+      { seconds: 0.5, from: TOP, to: TOP },
+      { seconds: 1.3, from: TOP, to: BOTTOM },
+      { seconds: 0.8, from: BOTTOM, to: BOTTOM, wobble: 10 },
+    ]);
+    const reps = detectReps(samples, "deadlift");
+    assert.equal(reps.length, 1);
+    assert.ok(reps[0].lockoutT > reps[0].bottomT);
+    assert.ok(reps[0].lockoutT - reps[0].bottomT > 3);
+  });
+
+  it("counts a 3-rep squat as 3", () => {
+    const segments = [{ seconds: 0.3, from: TOP, to: TOP }];
+    for (let rep = 0; rep < 3; rep += 1) {
+      segments.push({ seconds: 0.9, from: TOP, to: BOTTOM });
+      segments.push({ seconds: 0.15, from: BOTTOM, to: BOTTOM });
+      segments.push({ seconds: 0.8, from: BOTTOM, to: TOP });
+      segments.push({ seconds: 0.25, from: TOP, to: TOP });
+    }
+    const reps = detectReps(series(segments), "squat");
+    assert.equal(reps.length, 3);
+  });
+
+  it("does not invent reps from noisy jitter", () => {
+    const samples = series([
+      { seconds: 3, from: 250, to: 250, wobble: 6 },
+    ]);
+    assert.equal(detectReps(samples, "deadlift").length, 0);
+    assert.equal(detectReps(samples, "squat").length, 0);
+  });
+
+  it("keeps a 5 s grind single as 1 rep", () => {
+    const samples = series([
+      { seconds: 0.3, from: BOTTOM, to: BOTTOM },
+      { seconds: 5.2, from: BOTTOM, to: TOP, wobble: 5 },
+      { seconds: 0.4, from: TOP, to: TOP },
+      { seconds: 1.1, from: TOP, to: BOTTOM },
+    ]);
+    const reps = detectReps(samples, "deadlift");
+    assert.equal(reps.length, 1);
+    assert.ok(reps[0].lockoutT - reps[0].bottomT >= 4.5);
+  });
+
+  it("counts a second deadlift only after the bar returns to the floor and locks out again", () => {
+    const samples = series([
+      { seconds: 0.3, from: BOTTOM, to: BOTTOM },
+      { seconds: 1.2, from: BOTTOM, to: TOP },
+      { seconds: 0.3, from: TOP, to: TOP },
+      { seconds: 1.0, from: TOP, to: BOTTOM },
+      { seconds: 0.4, from: BOTTOM, to: BOTTOM },
+      { seconds: 1.2, from: BOTTOM, to: TOP },
+      { seconds: 0.3, from: TOP, to: TOP },
+    ]);
+    assert.equal(detectReps(samples, "deadlift").length, 2);
+  });
+});

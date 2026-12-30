@@ -4,6 +4,7 @@ import {
   videoPixelToContent,
 } from "./overlay-map.js";
 import { renderInlineMarkdown, renderMarkdown } from "./markdown.js";
+import { detectReps, trackingPoint } from "./reps.js";
 
 const MEDIAPIPE_VERSION = "1.5.0";
 const WASM_ROOT = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MEDIAPIPE_VERSION}/wasm`;
@@ -184,13 +185,6 @@ function sampleAt(time) {
   return best;
 }
 
-function trackingPoint(sample, lift) {
-  if (!sample) return null;
-  if (lift === "squat") return sample.hip || sample.wrist;
-  if (lift === "lat_pulldown" || lift === "bench") return sample.wrist || sample.hip;
-  return sample.wrist || sample.hip;
-}
-
 async function loadPose() {
   try {
     const vision = await import(
@@ -309,85 +303,6 @@ function drawScene(pose) {
     ctx.arc(mapped.x, mapped.y, 6 * dpr, 0, Math.PI * 2);
     ctx.fill();
   }
-}
-
-function smooth(values, radius = 2) {
-  return values.map((_, i) => {
-    let sum = 0;
-    let n = 0;
-    for (let k = i - radius; k <= i + radius; k += 1) {
-      if (k >= 0 && k < values.length) {
-        sum += values[k];
-        n += 1;
-      }
-    }
-    return sum / n;
-  });
-}
-
-function detectReps(samples, lift) {
-  const pts = samples
-    .map((s) => ({ t: s.t, p: trackingPoint(s, lift) }))
-    .filter((s) => s.p);
-  if (pts.length < 8) return [];
-  const ys = smooth(pts.map((s) => s.p.y), 2);
-  const ysRange = Math.max(...ys) - Math.min(...ys);
-  const minAmp = Math.max(12, ysRange * 0.18);
-  const bottoms = [];
-  for (let i = 2; i < ys.length - 2; i += 1) {
-    const y = ys[i];
-    if (y >= ys[i - 1] && y >= ys[i + 1] && y >= ys[i - 2] && y >= ys[i + 2]) {
-      if (!bottoms.length || pts[i].t - bottoms[bottoms.length - 1].t > 0.45) {
-        bottoms.push({ i, t: pts[i].t, y });
-      }
-    }
-  }
-  const reps = [];
-  for (let b = 0; b < bottoms.length; b += 1) {
-    const bottom = bottoms[b];
-    const nextT = bottoms[b + 1]?.t ?? pts[pts.length - 1].t + 0.01;
-    let lockI = bottom.i;
-    let lockY = ys[bottom.i];
-    for (let i = bottom.i; i < ys.length && pts[i].t <= nextT; i += 1) {
-      if (ys[i] < lockY) {
-        lockY = ys[i];
-        lockI = i;
-      }
-    }
-    const amp = bottom.y - lockY;
-    if (amp < minAmp) continue;
-    const startI = Math.max(0, bottom.i - 1);
-    const concentric = [];
-    for (let i = bottom.i; i <= lockI; i += 1) concentric.push({ ...pts[i], y: ys[i] });
-    const metrics = concentricMetrics(concentric);
-    reps.push({
-      index: reps.length + 1,
-      bottomT: bottom.t,
-      lockoutT: pts[lockI].t,
-      startT: pts[startI].t,
-      meanV: metrics.meanV,
-      peakV: metrics.peakV,
-      rom: metrics.rom,
-    });
-  }
-  return reps;
-}
-
-function concentricMetrics(points) {
-  if (points.length < 2) return { meanV: 0, peakV: 0, rom: 0 };
-  const scale = metersPerPixel();
-  let peak = 0;
-  const romPx = Math.abs(points[0].p.y - points[points.length - 1].p.y);
-  const dt = Math.max(0.001, points[points.length - 1].t - points[0].t);
-  for (let i = 1; i < points.length; i += 1) {
-    const d = Math.abs(points[i].p.y - points[i - 1].p.y);
-    const step = Math.max(0.001, points[i].t - points[i - 1].t);
-    const v = (scale ? d * scale : d) / step;
-    if (v > peak) peak = v;
-  }
-  const rom = scale ? romPx * scale : romPx;
-  const meanV = rom / dt;
-  return { meanV, peakV: peak, rom };
 }
 
 function summarizeTelemetry() {
@@ -529,7 +444,7 @@ async function scanClip() {
       drawScene(pose);
     }
     state.samples = samples;
-    state.reps = detectReps(samples, els.liftSelect.value);
+    state.reps = detectReps(samples, els.liftSelect.value, { metersPerPixel: metersPerPixel() });
     renderMetrics();
     els.analyzeBtn.disabled = samples.length === 0;
     els.exportBtn.disabled = false;
@@ -1000,7 +915,7 @@ function bindUi() {
       els.stage.classList.remove("calibrating");
       els.calLabel.textContent = `Scale: ${(PLATE_M / px).toExponential(3)} m/px from 450 mm plate`;
       if (state.samples.length) {
-        state.reps = detectReps(state.samples, els.liftSelect.value);
+        state.reps = detectReps(state.samples, els.liftSelect.value, { metersPerPixel: metersPerPixel() });
         renderMetrics();
       }
       setStatus("Calibration saved. Velocity is now in m/s and ROM in cm.");
@@ -1025,7 +940,7 @@ function bindUi() {
   });
   els.liftSelect.addEventListener("change", () => {
     if (state.samples.length) {
-      state.reps = detectReps(state.samples, els.liftSelect.value);
+      state.reps = detectReps(state.samples, els.liftSelect.value, { metersPerPixel: metersPerPixel() });
       renderMetrics();
     }
   });
